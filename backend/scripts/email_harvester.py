@@ -904,13 +904,22 @@ def lookup_nav_for_date(conn, proj_id: str, trans_date: str, trans_type: str = "
     if not proj_id:
         return None, 'PDF'
     c = conn.cursor()
-    price_col = "COALESCE(NULLIF(sell_price, ''), NULLIF(nav, ''), '0')" if trans_type == "BUY" else "COALESCE(NULLIF(buy_price, ''), NULLIF(nav, ''), '0')"
-    c.execute(f"""
-        SELECT {price_col} FROM fund_nav_history
-        WHERE proj_id = ? AND nav_date <= ?
-          AND {price_col} IS NOT NULL AND {price_col} != 'None' AND {price_col} != '' AND {price_col} != '0'
-        ORDER BY nav_date DESC LIMIT 1
-    """, (proj_id, trans_date))
+    if trans_type == "BUY":
+        c.execute("""
+            SELECT COALESCE(NULLIF(sell_price, ''), NULLIF(nav, ''), '0')
+            FROM fund_nav_history
+            WHERE proj_id = ? AND nav_date <= ?
+              AND COALESCE(NULLIF(sell_price, ''), NULLIF(nav, ''), '0') NOT IN ('None', '', '0')
+            ORDER BY nav_date DESC LIMIT 1
+        """, (proj_id, trans_date))
+    else:
+        c.execute("""
+            SELECT COALESCE(NULLIF(buy_price, ''), NULLIF(nav, ''), '0')
+            FROM fund_nav_history
+            WHERE proj_id = ? AND nav_date <= ?
+              AND COALESCE(NULLIF(buy_price, ''), NULLIF(nav, ''), '0') NOT IN ('None', '', '0')
+            ORDER BY nav_date DESC LIMIT 1
+        """, (proj_id, trans_date))
     row = c.fetchone()
     if row and row[0]:
         return str(row[0]), 'SEC_HISTORY'
@@ -1821,8 +1830,14 @@ def sync_gmail(user_id, gmail_account, app_password, dob_day, dob_month, dob_yea
                                 f"{h['market_value']:.2f}", f"{h['unrealized_pl']:.2f}",
                                 f"{h['unrealized_pl_pct']:.2f}", latest_filename
                             ))
-                        placeholders = ",".join("?" for _ in active_codes)
-                        c.execute(f"DELETE FROM pvd_positions WHERE user_id = ? AND policy_code NOT IN ({placeholders})", [user_id] + active_codes)
+                        active_set = set(active_codes)
+                        c.execute("SELECT policy_code FROM pvd_positions WHERE user_id = ?", (user_id,))
+                        for (existing_code,) in c.fetchall():
+                            if existing_code not in active_set:
+                                c.execute(
+                                    "DELETE FROM pvd_positions WHERE user_id = ? AND policy_code = ?",
+                                    (user_id, existing_code),
+                                )
                         conn.commit()
                         logger.info("[KBANK_PVD] [✓] Synced latest PVD positions (As of %s): %d policies, Total Value: %.2f THB (from %s)", latest_pvd_date, len(latest_pvd_holdings), pvd_total_val, latest_filename)
                         details.append(f"Synced PVD Snapshot as of {latest_pvd_date} ({pvd_total_val:,.2f} THB) from {latest_filename}")
