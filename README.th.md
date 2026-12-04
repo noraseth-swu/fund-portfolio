@@ -1,63 +1,71 @@
 # ระบบบริหารและติดตามพอร์ตการลงทุน (Fund Portfolio Management System)
 
 [![CI Quality Gate](https://github.com/noraseth-swu/fund-portfolio/actions/workflows/ci.yml/badge.svg)](https://github.com/noraseth-swu/fund-portfolio/actions/workflows/ci.yml)
+[![CodeQL](https://github.com/noraseth-swu/fund-portfolio/actions/workflows/codeql.yml/badge.svg)](https://github.com/noraseth-swu/fund-portfolio/actions/workflows/codeql.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Language: Rust](https://img.shields.io/badge/Language-Rust_1.80+-orange.svg)](https://www.rust-lang.org/)
+[![Language: Rust](https://img.shields.io/badge/Language-Rust_Edition_2024-orange.svg)](https://www.rust-lang.org/)
 [![Framework: React 19](https://img.shields.io/badge/Framework-React_19-cyan.svg)](https://react.dev/)
 
 > **ภาษาที่รองรับ:** [English](README.md) | [ภาษาไทย](README.th.md)
 
-ระบบบันทึกและวิเคราะห์พอร์ตการลงทุนส่วนบุคคลแบบ Self-hosted ออกแบบมาเพื่อรองรับสินทรัพย์หลากหลายประเภทของนักลงทุนไทยโดยเฉพาะ: ทั้งกองทุนรวมไทย (เชื่อมต่อข้อมูล ก.ล.ต.), หุ้นต่างประเทศ (หุ้นสหรัฐฯ ผ่าน Dime!), และกองทุนสำรองเลี้ยงชีพ (PVD)
+ระบบบันทึกและวิเคราะห์พอร์ตการลงทุนส่วนบุคคลแบบ Self-hosted ออกแบบมาเพื่อรองรับสินทรัพย์หลากหลายประเภทของนักลงทุนไทย: ทั้งกองทุนรวมไทย (เชื่อมต่อข้อมูล ก.ล.ต. Open API v2), หุ้นต่างประเทศ (หุ้นสหรัฐฯ ผ่าน Dime!), และกองทุนสำรองเลี้ยงชีพ (PVD)
 
-ขับเคลื่อนด้วยแกนกลาง **Rust (Axum)** ประสิทธิภาพสูง, ระบบดึงและถอดรหัสเอกสารธนาคารอัตโนมัติด้วย **Python** ร่วมกับ Gemini Flash AI, และหน้าจอ Dashboard แบบ Reactive ด้วย **React 19 / TypeScript**
+ขับเคลื่อนด้วยแกนกลาง **Rust (Axum 0.8)** ประสิทธิภาพสูง, ระบบดึงและถอดรหัสเอกสารธนาคารอัตโนมัติด้วย **Python** (`pypdf` + `cryptography` + Gemini Flash AI fallback), หน้าจอ **React 19 / TypeScript PWA** รองรับ **2 ภาษา (TH/EN)** เต็มรูปแบบ, และ **Non-root Docker Containers** พร้อมเกณฑ์ตรวจความปลอดภัย CI/CD ระดับ Enterprise
 
 ---
 
-## สถาปัตยกรรมระบบ (System Architecture)
+## สถาปัตยกรรมระบบปัจจุบัน (Architecture Overview)
 
 ```mermaid
 flowchart TB
-    subgraph ClientLayer["ฝั่งผู้ใช้งาน (Frontend SPA)"]
-        UI["React 19 + TypeScript + Vite"]
-        State["Reactive State & Toast Notifications"]
-        Vitest["Vitest Suite (43 Tests)"]
-        UI --> State
+    subgraph ClientLayer["ฝั่งผู้ใช้งาน (React 19 PWA / Nginx Non-Root)"]
+        UI["React 19 + TypeScript + Vite 8"]
+        I18N["ระบบ 2 ภาษา TH/EN + Privacy Mode"]
+        AuthFE["Clerk Auth + Sentry ErrorBoundary"]
+        Vitest["Vitest Suite (16 ไฟล์ / 70 Tests)"]
+        UI --> I18N
+        UI --> AuthFE
         UI -.-> Vitest
     end
 
     subgraph DataSources["แหล่งข้อมูลภายนอก (Data Sources)"]
-        SEC["SEC Thailand Open API<br/>(ข้อมูลกองทุน & NAV รายวัน)"]
-        YF["Yahoo Finance API<br/>(ราคาหุ้นสหรัฐฯ & อัตราแลกเปลี่ยน)"]
-        BankMail["Bank IMAP Servers<br/>(อีเมลสเตตเมนต์ SCB, KBank, TTB)"]
+        SEC["SEC Thailand Open API v2<br/>(Master Funds, Rolling 21-Day NAV & Backfill)"]
+        YF["Yahoo Finance API<br/>(ราคาหุ้นสหรัฐฯ & อัตราแลกเปลี่ยน USD/THB)"]
+        BankMail["Bank IMAP Servers<br/>(TTB, Dime!, SCB, KBank, KBank PVD)"]
     end
 
-    subgraph Ingestion["ระบบประมวลผลเอกสารอัตโนมัติ (Ingestion)"]
-        Harvester["Python IMAP Harvester<br/>(สแกน Header รวดเร็ว)"]
-        Decryption["PyMuPDF Native Decrypter<br/>(ปลดล็อกรหัส PDF วันเกิด/เลขบัตร)"]
-        Parser["Dual-Engine Parser<br/>• Zero-Token Regex แบบเร็ว<br/>• Gemini Flash AI Fallback"]
+    subgraph Ingestion["ระบบประมวลผลอีเมลอัตโนมัติ (Python 3.11+)"]
+        Harvester["IMAP Harvester (ICT +07:00)<br/>(Checkpoint Cache ข้ามเมลที่สแกนแล้ว)"]
+        Decryption["pypdf + cryptography<br/>(ถอดรหัส AES-256 / RC4 PDF ด้วยวันเกิด/เลขบัตร)"]
+        Parser["Dual-Engine Parser<br/>• Zero-Token Regex Fast-Path<br/>• Gemini Flash AI Fallback"]
         Harvester --> Decryption --> Parser
     end
 
-    subgraph Backend["บริการฝั่งเซิร์ฟเวอร์ (Backend Core)"]
-        API["Axum HTTP Server (Port 8088)<br/>(REST API & Binary Codec)"]
-        Engine["Calculation Engine<br/>• AIMC Standard ตัดทศนิยม 4 ตำแหน่ง<br/>• แยก Share-Class (E/SSF) อิสระ<br/>• คำนวณ Cost Basis ตามจริง"]
-        TestBE["Rust Test Suite (13 Tests)"]
+    subgraph Backend["บริการฝั่งเซิร์ฟเวอร์ (Rust / Axum 0.8)"]
+        API["Axum HTTP Server (:8088)<br/>(Clerk JWT + Binary Envelope Codec)"]
+        Engine["Calculation Engine<br/>• AIMC ตัดทศนิยม 4 ตำแหน่ง & Cost Clamping<br/>• Dynamic Price-Assisted Class Resolution<br/>• แปลงค่าเงินหุ้นสหรัฐฯ เป็น THB"]
+        Daemons["Background Daemons<br/>• Daily NAV Scheduler (20:30 ICT)<br/>• Sync ทุก 4 ชม. & Historical NAV Backfill"]
+        TestBE["Rust & Python Tests (61 Rust + 25 Python)"]
         API --> Engine
+        API --> Daemons
         API -.-> TestBE
     end
 
-    subgraph Storage["ฐานข้อมูล (Persistence Layer)"]
-        DB[(SQLite 3 ในโหมด WAL<br/>portfolio.db)]
-        Aliases[(fund_aliases<br/>จับคู่ 166+ กองทุน)]
-        DB <--> Aliases
+    subgraph Storage["ฐานข้อมูล (SQLite 3 WAL Mode)"]
+        DB[(portfolio.db<br/>busy_timeout = 30s)]
+        Master[(SEC Master & fund_nav_history<br/>Multi-Class + 'main' Fallback)]
+        Staging[(pending_transactions<br/>Staged Review & สลับคลาส 1 คลิก)]
+        DB <--> Master
+        DB <--> Staging
     end
 
     BankMail ==> Harvester
+    SEC ==> Daemons
     SEC ==> API
-    YF ==> API
-    Parser ==> API
-    ClientLayer <==>|HTTP / REST| API
-    API <==>|sqlx Pool| DB
+    YF ==> Daemons
+    Harvester ==>|SQLite WAL + Binary Progress| DB
+    ClientLayer <==>|HTTPS / REST (Cloudflare Zero Trust)| API
+    API <==>|SQLx 0.9 Pool| DB
 ```
 
 ---
@@ -65,24 +73,23 @@ flowchart TB
 ## จุดเด่นและฟังก์ชันการทำงานหลัก
 
 1. **คำนวณตามมาตรฐานสมาคม บลจ. (AIMC Standard):**
-   * ใช้การตัดทศนิยม 4 ตำแหน่ง (`truncate4`) ตามเกณฑ์คำนวณหน่วยลงทุนจริงของสถาบันการเงิน (`floor(amount / price * 10000) / 10000`)
-   * ป้องกันปัญหาการปัดเศษสะสม และ Reconcile ตรงกับแอปธนาคาร (SCB Easy, K PLUS, Dime!) ระดับทศนิยม 4 ตำแหน่ง 100%
+   - ตัดทศนิยมหน่วยลงทุน 4 ตำแหน่ง (`floor(amount / price * 10000) / 10000`) และป้องกันต้นทุนติดลบกรณีขายก่อนซื้อ/ขายเกินจำนวน
+   - แยกติดตามมูลค่าและต้นทุนตาม `(proj_id, fund_abbr)` สำหรับกองทุนที่มีหลาย Share Class (`-A`, `-D`, `-E`, `-SSF`, `-RMF`)
 
-2. **ระบบดึงและแกะสเตตเมนต์ธนาคารอัตโนมัติ:**
-   * เชื่อมต่อกล่องจดหมายธนาคารผ่าน IMAP SSL
-   * ปลดล็อกรหัสผ่านไฟล์ PDF หนังสือรับรองสิทธิในหน่วยลงทุนอัตโนมัติ (วันเกิด หรือเลขประจำตัวประชาชน)
-   * ใช้ Regular Expression แบบ Zero-token เพื่อความรวดเร็วและประหยัดต้นทุน พร้อม Fallback ไปยัง Google Gemini Flash AI สำหรับรูปแบบเอกสารที่มีความซับซ้อน
+2. **จับคู่กองทุนและ Share Class แบบไดนามิก (Dynamic SEC Master & Price-Assisted Resolution):**
+   - ยกเลิก Static Dictionary ทั้งหมด เปลี่ยนมาจับคู่ชื่อกองทุนจาก Confirmation Note ของโบรกเกอร์เข้ากับ SEC Master และราคา NAV ณ วันที่ทำรายการ (`fund_nav_history`) อัตโนมัติ พร้อม Tier Fallback
+   - หน้า Staged Review มีตัวเลือกสลับ Share Class พร้อมราคา NAV ณ วันทำรายการให้ตรวจสอบและเปลี่ยนได้ในคลิกเดียว
 
-3. **รวบรวมสินทรัพย์การลงทุนไว้ในที่เดียว (Unified Multi-Asset):**
-   * **กองทุนรวมไทย:** เชื่อมโยงรหัสโครงการ ก.ล.ต. (SEC Project ID) พร้อมระบบจับคู่ Share Class (เช่น คลาส E-Class, SSF, RMF) กว่า 166 รายการ
-   * **หุ้นสหรัฐฯ:** ดึงรายการซื้อขายจากสเตตเมนต์ Dime! พร้อมแปลงมูลค่าตลาดเป็นเงินบาทแบบ Real-time ตามอัตราแลกเปลี่ยน
-   * **กองทุนสำรองเลี้ยงชีพ (PVD):** บันทึก Snapshot มูลค่าและผลตอบแทนของกองทุนสำรองเลี้ยงชีพ (เช่น KBANK PVD)
+3. **Rolling 21-Day SEC NAV Sync & On-Demand Refresh:**
+   - ใช้ช่วงวันที่ (`start_nav_date` / `end_nav_date`) ดึง NAV ล่าสุด 21 วัน แทนการดึงย้อนหลังทั้งหมด 50+ หน้าทุกรอบ พร้อม Cooldown 60 วินาที/กองทุนสำหรับปุ่ม `Fetch NAV` และปฏิทิน `NavDatePicker`
+   - มี `BackfillService` ทยอยดึงประวัติย้อนหลังพร้อมปุ่ม Pause/Resume ใน Settings
 
-4. **หน้าจอ Dashboard แบบ Reactive:**
-   * บันทึกรายการได้ทั้งแบบรายการเดี่ยว (Single Entry) และแบบตารางหลายรายการพร้อมกัน (Multi-row Batch Entry)
-   * ปฏิทินเลือกวันทำรายการที่ไฮไลท์เฉพาะวันทำการที่มีราคา NAV ซื้อขายจริง พร้อมปุ่มดึงราคา NAV อัตโนมัติ
-   * โหมดรักษาความเป็นส่วนตัว (Privacy Mode) ซ่อนตัวเลขยอดเงินลงทุนและมูลค่าพอร์ต แต่คงแสดงราคาตลาดปัจจุบันตามมาตรฐาน Financial UI
-   * ระบบแจ้งเตือนผลการทำงาน (Toast Notification) และอัปเดตข้อมูลอัตโนมัติทันทีโดยไม่ต้องรีโหลดหน้าเว็บ
+4. **ระบบสแกนอีเมลและถอดรหัส PDF ที่ทนทาน:**
+   - ถอดรหัส PDF ที่เข้ารหัส AES-256 / RC4 (`pypdf` + `cryptography`), จับคู่ Regex 0-Token และ Fallback ไปยัง Gemini Flash AI
+   - ตรวจสถานะ process บน Linux ด้วย `/proc/{pid}/stat` + child reaper, แสดงเวลา ICT (`+07:00`) เสมอ, และแยกสถานะ `failed` ออกจาก `completed` ชัดเจน
+
+5. **รองรับ 2 ภาษา (TH/EN) เต็มระบบ + PWA:**
+   - เปลี่ยนภาษา TH/EN ได้ทุกหน้าจอรวมถึง Log การสแกนอีเมลและข้อความตอบกลับจาก Backend พร้อมชุดทดสอบ Repo-Wide Hardcoded Thai Guard
 
 ---
 
@@ -90,63 +97,49 @@ flowchart TB
 
 | ส่วนประกอบ | เทคโนโลยี | หน้าที่ |
 |---|---|---|
-| **Frontend** | React 19, TypeScript, Vite 8, Tailwind CSS | เว็บแอปพลิเคชันแบบ Responsive |
-| **Frontend Testing** | Vitest, Testing Library, JSDOM | การทดสอบ Unit Test อัตโนมัติ 43 ชุด |
-| **Backend API** | Rust 1.80+, Axum 0.7, Tokio, Serde, rust_decimal | REST API และเครื่องคิดเลขคำนวณมูลค่าพอร์ตความแม่นยำสูง |
-| **Backend Testing** | Cargo test | การทดสอบ Unit Test ฝั่ง Backend 13 ชุด |
-| **Database** | SQLite 3 ในโหมด WAL, SQLx | จัดเก็บข้อมูลธุรกรรม พร้อมป้องกัน SQL Injection 100% ผ่าน Parameterized Query |
-| **Automation** | Python 3.12, PyMuPDF, Google Gemini API | ระบบดึงอีเมลและแกะข้อมูลจากสเตตเมนต์ PDF |
-| **External APIs** | SEC Thailand Open API, Yahoo Finance | ข้อมูลหลักทรัพย์กองทุนรวม, ราคา NAV ย้อนหลัง, ราคาหุ้น และอัตราแลกเปลี่ยน |
-| **CI/CD** | GitHub Actions | ระบบตรวจจับข้อผิดพลาดและทดสอบโค้ดอัตโนมัติทุกครั้งที่ Commit |
+| **Frontend** | React 19, TypeScript, Vite 8, Tailwind CSS, PWA | เว็บแอปและ PWA รองรับ 2 ภาษา (TH/EN) และ Privacy Mode |
+| **Frontend Quality** | Vitest (70 tests), `tsc -b`, `oxlint` | Unit/Component tests และ Repo-wide Thai Guard |
+| **Backend API** | Rust (Edition 2024), Axum 0.8, Tokio, `rust_decimal` | REST API, Binary Envelope codec, Valuation & SEC Sync |
+| **Backend Testing** | Cargo test (61 test runs), Python `unittest` (25 tests) | ทดสอบคำนวณพอร์ต, Price-Assisted Resolution, AES PDF & ICT |
+| **Database** | SQLite 3 (WAL mode, 30s `busy_timeout`), SQLx 0.9 | จัดเก็บข้อมูลด้วย Parameterized Query 100% |
+| **Automation** | Python 3.11+, `pypdf`, `cryptography`, Gemini API | ระบบสแกนอีเมล, ถอดรหัส PDF และแยกข้อมูลธุรกรรม |
+| **Deployment** | Non-root Docker (GHCR), Dockge, Cloudflare Tunnel | Container มาตรฐานความปลอดภัย (`appuser` / `nginx`) |
+| **Enterprise CI/CD** | GitHub Actions, CodeQL, Trivy, Semgrep, Gitleaks, Hadolint, Ruff, `cargo-audit`, `pip-audit`, Dependabot | ตรวจสอบโค้ด, ช่องโหว่แพ็กเกจ, Container และ Secret อัตโนมัติ |
 
 ---
 
 ## ขั้นตอนการติดตั้งและเริ่มต้นใช้งาน (Quickstart)
 
 ### ข้อกำหนดเบื้องต้น
-- [Rust](https://www.rust-lang.org/) (เวอร์ชัน 1.80 ขึ้นไป)
-- [Node.js](https://nodejs.org/) (เวอร์ชัน 22 ขึ้นไป)
-- [Python](https://www.python.org/) (เวอร์ชัน 3.10 ขึ้นไป)
+- [Rust](https://www.rust-lang.org/) (1.80+ / Edition 2024)
+- [Node.js](https://nodejs.org/) (22+)
+- [Python](https://www.python.org/) (3.11+)
 
-### 1. การติดตั้งและรันฝั่ง Backend
+### 1. ฝั่ง Backend
 ```bash
 cd backend
-cp .env.example .env   # กำหนดค่า GEMINI_API_KEY และข้อมูลอีเมลในไฟล์ .env
+cp .env.example .env   # ตั้งค่า SEC_API_KEY, GEMINI_API_KEY, CLERK_SECRET_KEY ฯลฯ
 cargo build
-cargo test             # รันการทดสอบ 13 tests
-cargo run              # เริ่มต้นการทำงานที่ http://localhost:8088
+cargo test             # รันชุดทดสอบ Rust (61 test runs)
+cargo run              # เปิดเซิร์ฟเวอร์ที่ http://localhost:8088
 ```
 
-### 2. การติดตั้งและรันฝั่ง Frontend
+### 2. ฝั่ง Frontend
 ```bash
 cd frontend
 npm ci
-npm test -- --run      # รันการทดสอบ Vitest 43 tests
-npm run build          # ตรวจสอบการ Build สำหรับ Production
-npm run dev            # เริ่มต้นการทำงานที่ http://localhost:5173
+npx tsc -b --noEmit
+npm test -- --run      # รันชุดทดสอบ Vitest (16 ไฟล์ / 70 tests)
+npm run build          # Build สำหรับ Production
+npm run dev            # เปิดหน้าเว็บที่ http://localhost:5173
 ```
 
-### 3. การรันระบบดึงสเตตเมนต์อัตโนมัติ (Optional)
+### 3. ฝั่ง Python Harvester
 ```bash
 cd backend
-python -m venv venv
-# สำหรับ Windows:
-.\venv\Scripts\activate
-# สำหรับ Linux/macOS:
-source venv/bin/activate
-
 pip install -r requirements.txt
-python scripts/email_harvester.py --once
+python -m unittest discover -s scripts -p "test_*.py" -v   # รันชุดทดสอบ Python (25 tests)
 ```
-
----
-
-## การทดสอบระบบและเกณฑ์ควบคุมคุณภาพ (Automated Testing)
-
-โปรเจกต์นี้มีชุดทดสอบครอบคลุมทั้งส่วน Backend และ Frontend รวม 56 ชุดการทดสอบ:
-* **Backend:** 13 ชุดทดสอบ ตรวจสอบความถูกต้องของการแยก Share Class, การตัดทศนิยม AIMC, การคำนวณต้นทุน และ Idempotency Key
-* **Frontend:** 43 ชุดทดสอบ ตรวจสอบ Form Validation, เครื่องคิดเลขคำนวณสามทิศทาง, การแปลง Log และการแสดงผลตาราง
-* **CI/CD Pipeline:** ทำงานอัตโนมัติบน GitHub Actions เมื่อมีการเปิด Pull Request หรือ Push โค้ดเข้า branch `main`
 
 ---
 
