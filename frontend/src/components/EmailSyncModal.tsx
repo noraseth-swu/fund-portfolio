@@ -20,7 +20,7 @@ import {
 } from 'lucide-react';
 import { SyncCacheManagerModal } from './SyncCacheManagerModal';
 import { useI18n } from '../lib/i18n';
-import { formatLiveLog } from '../lib/logFormatter';
+import { formatLiveLog, formatSyncStatusText } from '../lib/logFormatter';
 
 interface Props {
   isOpen: boolean;
@@ -47,6 +47,8 @@ export const EmailSyncModal: React.FC<Props> = ({ isOpen, onClose, onComplete })
   const [isCacheManagerOpen, setIsCacheManagerOpen] = useState(false);
   const [logViewMode, setLogViewMode] = useState<'friendly' | 'raw'>('friendly');
   const logsEndRef = useRef<HTMLDivElement>(null);
+  const tRef = useRef(t);
+  tRef.current = t;
 
   // Poll status while open
   useEffect(() => {
@@ -62,7 +64,7 @@ export const EmailSyncModal: React.FC<Props> = ({ isOpen, onClose, onComplete })
         }
       } catch (err: any) {
         if (isMounted) {
-          setErrorMsg(err.message || 'ไม่สามารถดึงสถานะการสแกนได้');
+          setErrorMsg(err.message || tRef.current('emailSyncFetchError'));
         }
       }
     };
@@ -76,9 +78,13 @@ export const EmailSyncModal: React.FC<Props> = ({ isOpen, onClose, onComplete })
     };
   }, [isOpen]);
 
-  const isRunning = progress?.is_running ?? false;
-  const isCompleted = progress?.completed && !isRunning;
-  const isCancelled = progress?.cancelled && !isRunning;
+  const isRunning = Boolean(progress?.is_running);
+  const isCancelled = Boolean(progress?.cancelled) && !isRunning;
+  const isCompleted = Boolean(progress?.completed) && !isRunning && !progress?.failed && !isCancelled;
+  const isFailed = Boolean(progress?.failed) && !isRunning && !isCompleted && !isCancelled;
+
+  const insertedCount = progress?.transactions_inserted ?? progress?.new_tx_count ?? 0;
+  const skippedCount = progress?.transactions_skipped ?? progress?.skipped_tx_count ?? 0;
 
   // When completed, fetch pending items grouped by bank
   useEffect(() => {
@@ -272,6 +278,9 @@ export const EmailSyncModal: React.FC<Props> = ({ isOpen, onClose, onComplete })
   } else if (isRunning) {
     progressPct = 15;
   }
+  if (isFailed) {
+    progressPct = Math.min(99, progressPct);
+  }
 
   const handleCancelClick = async () => {
     if (!confirmCancel) {
@@ -284,7 +293,7 @@ export const EmailSyncModal: React.FC<Props> = ({ isOpen, onClose, onComplete })
       const updated = await getEmailSyncStatus();
       setProgress(updated);
     } catch (e: any) {
-      setErrorMsg(e.message || 'เกิดข้อผิดพลาดในการยกเลิก');
+      setErrorMsg(e.message || t('emailSyncCancelError'));
     } finally {
       setCancelling(false);
       setConfirmCancel(false);
@@ -304,6 +313,8 @@ export const EmailSyncModal: React.FC<Props> = ({ isOpen, onClose, onComplete })
     ...(progress?.log_tail || []).filter((l) => !progress?.recent_logs?.includes(l)),
   ];
 
+  const activeErrorMsg = errorMsg || (isFailed ? (progress?.error_message || t('syncFailedGeneric')) : null);
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/80 backdrop-blur-sm animate-fade-in">
       <div className="relative w-full max-w-2xl flex flex-col bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl overflow-hidden max-h-[92vh]">
@@ -316,6 +327,8 @@ export const EmailSyncModal: React.FC<Props> = ({ isOpen, onClose, onComplete })
                   ? 'bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border-indigo-500/20'
                   : isCompleted
                   ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20'
+                  : isFailed
+                  ? 'bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/20'
                   : 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20'
               }`}
             >
@@ -323,32 +336,39 @@ export const EmailSyncModal: React.FC<Props> = ({ isOpen, onClose, onComplete })
                 <RotateCw className="w-5 h-5 animate-spin text-indigo-500" />
               ) : isCompleted ? (
                 <CheckCircle2 className="w-5 h-5 text-emerald-500" />
+              ) : isFailed ? (
+                <AlertTriangle className="w-5 h-5 text-rose-500" />
               ) : (
                 <AlertTriangle className="w-5 h-5 text-amber-500" />
               )}
             </div>
             <div>
               <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                <span>ติดตามการสแกนอีเมล</span>
+                <span>{t('emailSyncTitle')}</span>
                 {isRunning && (
                   <span className="inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-950/80 text-indigo-600 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-800">
                     <span className="w-1.5 h-1.5 rounded-full bg-indigo-500 animate-ping" />
-                    กำลังทำงาน
+                    {t('syncStatusRunningBadge')}
                   </span>
                 )}
                 {isCompleted && (
                   <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/80 text-emerald-600 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800">
-                    เสร็จสมบูรณ์
+                    {t('syncStatusCompletedBadge')}
                   </span>
                 )}
                 {isCancelled && (
                   <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-amber-50 dark:bg-amber-950/80 text-amber-600 dark:text-amber-400 border border-amber-200 dark:border-amber-800">
-                    ถูกยกเลิก
+                    {t('syncStatusCancelledBadge')}
+                  </span>
+                )}
+                {isFailed && (
+                  <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-rose-50 dark:bg-rose-950/80 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-800">
+                    {t('syncStatusFailedBadge')}
                   </span>
                 )}
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                {progress?.status_text || 'กำลังเตรียมข้อมูล...'}
+                {formatSyncStatusText(progress?.status_text, locale)}
               </p>
             </div>
           </div>
@@ -357,15 +377,15 @@ export const EmailSyncModal: React.FC<Props> = ({ isOpen, onClose, onComplete })
               type="button"
               onClick={() => setIsCacheManagerOpen(true)}
               className="px-2.5 py-1.5 rounded-lg border border-amber-300 dark:border-amber-800/80 bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 hover:bg-amber-100 text-xs font-semibold flex items-center gap-1 transition cursor-pointer"
-              title="จัดการแคชอีเมลและรีเซ็ตประวัติเพื่อสแกนใหม่"
+              title={t('manageCacheTooltip')}
             >
               <RotateCw className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">ล้างแคช / สแกนใหม่</span>
+              <span className="hidden sm:inline">{t('clearCacheRescanBtn')}</span>
             </button>
             <button
               onClick={onClose}
               className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
-              title="ปิดหน้าต่าง (การสแกนยังคงทำงานต่อในพื้นหลัง)"
+              title={t('closeModalBgHint')}
             >
               <X className="w-5 h-5" />
             </button>
@@ -374,31 +394,37 @@ export const EmailSyncModal: React.FC<Props> = ({ isOpen, onClose, onComplete })
 
         {/* Content Body */}
         <div className="flex-1 overflow-y-auto p-6 space-y-6">
-          {errorMsg && (
-            <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-900 text-rose-700 dark:text-rose-300 text-xs flex items-center gap-2">
+          {activeErrorMsg && (
+            <div
+              role="alert"
+              className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-900 text-rose-700 dark:text-rose-300 text-xs flex items-center gap-2"
+            >
               <AlertTriangle className="w-4 h-4 shrink-0 text-rose-500" />
-              <span>{errorMsg}</span>
+              <span>{activeErrorMsg}</span>
             </div>
           )}
 
           {/* Platform Stepper */}
           <div className="space-y-2">
             <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 font-medium">
-              <span>ขั้นตอนการตรวจสอบแพลตฟอร์ม</span>
+              <span>{t('platformProgressStepper')}</span>
               <span>{progressPct}%</span>
             </div>
 
             {/* Stepper Grid */}
-            <div className="grid grid-cols-5 gap-1.5 sm:gap-2">
+            <div data-testid="platform-stepper" className="grid grid-cols-5 gap-1.5 sm:gap-2">
               {PLATFORMS.map((p, idx) => {
-                const isPassed = isCompleted || (currentBrokerIdx > idx && currentBrokerIdx >= 0);
+                const isPassed = !isFailed && (isCompleted || (currentBrokerIdx > idx && currentBrokerIdx >= 0));
                 const isCurrent = isRunning && (currentBroker === p.key || (idx === currentBrokerIdx));
+                const isFailedPlatform = isFailed && (currentBroker === p.key || idx === currentBrokerIdx);
 
                 return (
                   <div
                     key={p.key}
                     className={`p-2.5 rounded-xl border text-center transition flex flex-col items-center justify-center gap-1 ${
-                      isCurrent
+                      isFailedPlatform
+                        ? 'border-rose-500 bg-rose-500/10 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 font-bold shadow-xs'
+                        : isCurrent
                         ? 'border-indigo-500 bg-indigo-500/10 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 font-bold shadow-xs'
                         : isPassed
                         ? 'border-emerald-500/30 bg-emerald-500/5 dark:bg-emerald-950/20 text-emerald-700 dark:text-emerald-400'
@@ -406,7 +432,9 @@ export const EmailSyncModal: React.FC<Props> = ({ isOpen, onClose, onComplete })
                     }`}
                   >
                     <div className="flex items-center justify-center">
-                      {isPassed ? (
+                      {isFailedPlatform ? (
+                        <AlertTriangle className="w-4 h-4 text-rose-500" />
+                      ) : isPassed ? (
                         <CheckCircle2 className="w-4 h-4 text-emerald-500" />
                       ) : isCurrent ? (
                         <RotateCw className="w-4 h-4 animate-spin text-indigo-600 dark:text-indigo-400" />
@@ -428,6 +456,8 @@ export const EmailSyncModal: React.FC<Props> = ({ isOpen, onClose, onComplete })
                 className={`h-full transition-all duration-500 rounded-full ${
                   isCompleted
                     ? 'bg-emerald-500'
+                    : isFailed
+                    ? 'bg-rose-500'
                     : isCancelled
                     ? 'bg-amber-500'
                     : 'bg-indigo-600'
@@ -441,7 +471,9 @@ export const EmailSyncModal: React.FC<Props> = ({ isOpen, onClose, onComplete })
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
             <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/60">
               <div className="text-slate-500 dark:text-slate-400 text-[11px]">
-                {isRunning && currentBroker ? `สแกน ${currentBroker}` : 'สแกนแล้วทั้งหมด'}
+                {isRunning && currentBroker
+                  ? t('scanningBrokerLabel', { broker: currentBroker })
+                  : t('totalScannedLabel')}
               </div>
               <div className="text-lg font-bold font-mono text-slate-800 dark:text-slate-100 mt-0.5">
                 {isRunning && currentTotalEmails > 0 ? (
@@ -450,29 +482,29 @@ export const EmailSyncModal: React.FC<Props> = ({ isOpen, onClose, onComplete })
                     <span className="text-xs text-slate-400 font-normal"> / {currentTotalEmails}</span>
                   </>
                 ) : (
-                  <span>{progress?.emails_scanned || 0} ฉบับ</span>
+                  <span>{t('emailsCountUnit', { n: progress?.emails_scanned || 0 })}</span>
                 )}
               </div>
             </div>
 
             <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/60">
-              <div className="text-slate-500 dark:text-slate-400 text-[11px]">พบไฟล์แนบ</div>
+              <div className="text-slate-500 dark:text-slate-400 text-[11px]">{t('attachmentsFound')}</div>
               <div className="text-lg font-bold font-mono text-slate-800 dark:text-slate-100 mt-0.5">
                 {progress?.attachments_found || 0}
               </div>
             </div>
 
             <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-800 dark:text-emerald-300">
-              <div className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400">นำเข้าสำเร็จ</div>
+              <div className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400">{t('importedSuccess')}</div>
               <div className="text-lg font-bold font-mono text-emerald-700 dark:text-emerald-300 mt-0.5">
-                +{progress?.transactions_inserted || 0}
+                +{insertedCount}
               </div>
             </div>
 
             <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-800 dark:text-amber-300">
-              <div className="text-[11px] font-medium text-amber-600 dark:text-amber-400">ข้ามรายการซ้ำ</div>
+              <div className="text-[11px] font-medium text-amber-600 dark:text-amber-400">{t('skippedDuplicates')}</div>
               <div className="text-lg font-bold font-mono text-amber-700 dark:text-amber-300 mt-0.5">
-                {progress?.transactions_skipped || 0}
+                {skippedCount}
               </div>
             </div>
           </div>
@@ -482,7 +514,7 @@ export const EmailSyncModal: React.FC<Props> = ({ isOpen, onClose, onComplete })
             <div className="flex items-center justify-between p-3 rounded-xl bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800/60 text-xs">
               <div className="flex items-center gap-2 text-indigo-700 dark:text-indigo-300">
                 <Sparkles className="w-4 h-4 text-indigo-500" />
-                <span className="font-semibold">โควตา Gemini AI Token ที่ใช้ในรอบนี้:</span>
+                <span className="font-semibold">{t('geminiQuotaUsedLabel')}</span>
               </div>
               <div className="font-mono font-bold text-indigo-900 dark:text-indigo-100">
                 {progress.tokens_used.total_tokens.toLocaleString()} Tokens
@@ -500,10 +532,10 @@ export const EmailSyncModal: React.FC<Props> = ({ isOpen, onClose, onComplete })
                   </div>
                   <div>
                     <h3 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
-                      เลือกธนาคาร / สถาบันการเงินที่ต้องการนำเข้า
+                      {t('selectBankToImportTitle')}
                     </h3>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      พบรายการรอตรวจสอบทั้งหมด {pendingItems.length} รายการ สามารถคลิกเลือกเฉพาะธนาคารที่ต้องการได้ทันที
+                      {t('foundPendingCountDesc', { n: pendingItems.length })}
                     </p>
                   </div>
                 </div>
@@ -522,11 +554,18 @@ export const EmailSyncModal: React.FC<Props> = ({ isOpen, onClose, onComplete })
                           {bank.label}
                         </span>
                         <span className="text-xs font-bold text-slate-800 dark:text-slate-100">
-                          {bank.count} รายการ
+                          {t('itemsCountUnit', { n: bank.count })}
                         </span>
                       </div>
                       <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 font-mono">
-                        ยอดรวม ฿{bank.totalAmount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                        {t('bankTotalAmountLabel', {
+                          amount: t('thbAmount', {
+                            amount: bank.totalAmount.toLocaleString('en-US', {
+                              minimumFractionDigits: 2,
+                              maximumFractionDigits: 2,
+                            }),
+                          }),
+                        })}
                       </div>
                     </div>
 
@@ -535,7 +574,7 @@ export const EmailSyncModal: React.FC<Props> = ({ isOpen, onClose, onComplete })
                       onClick={() => handleFinish(bank.key)}
                       className="px-3 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-600 hover:text-white dark:bg-indigo-950/60 dark:hover:bg-indigo-600 text-indigo-700 dark:text-indigo-300 text-xs font-semibold flex items-center gap-1 transition-all cursor-pointer shrink-0 shadow-2xs group-hover:scale-[1.02]"
                     >
-                      <span>เลือก {bank.label}</span>
+                      <span>{t('selectBankLabel', { bank: bank.label })}</span>
                       <ChevronRight className="w-3.5 h-3.5" />
                     </button>
                   </div>
@@ -633,7 +672,7 @@ export const EmailSyncModal: React.FC<Props> = ({ isOpen, onClose, onComplete })
                 onClick={onClose}
                 className="text-xs text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 underline cursor-pointer"
               >
-                ย่อหน้าต่าง (ทำงานต่อในพื้นหลัง)
+                {t('minimizeWindowBg')}
               </button>
             ) : (
               <button
@@ -642,7 +681,7 @@ export const EmailSyncModal: React.FC<Props> = ({ isOpen, onClose, onComplete })
                 className="px-3 py-1.5 rounded-xl border border-amber-300 dark:border-amber-800/80 bg-amber-50/80 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300 hover:bg-amber-100 text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer shadow-2xs"
               >
                 <RotateCw className="w-3.5 h-3.5" />
-                <span>ล้างประวัติเพื่อสแกนใหม่ (Reset / Resync)</span>
+                <span>{t('resetHistoryResyncBtn')}</span>
               </button>
             )}
           </div>
@@ -662,10 +701,10 @@ export const EmailSyncModal: React.FC<Props> = ({ isOpen, onClose, onComplete })
                 <StopCircle className="w-4 h-4" />
                 <span>
                   {cancelling
-                    ? 'กำลังยกเลิก...'
+                    ? t('cancellingSync')
                     : confirmCancel
-                    ? 'ยืนยันยกเลิกการสแกนทันที'
-                    : 'ยกเลิกการสแกน (Cancel)'}
+                    ? t('confirmCancelSyncNow')
+                    : t('cancelSyncBtn')}
                 </span>
               </button>
             )}
@@ -677,7 +716,7 @@ export const EmailSyncModal: React.FC<Props> = ({ isOpen, onClose, onComplete })
                   onClick={onClose}
                   className="px-3.5 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-800 transition cursor-pointer"
                 >
-                  ไว้ตรวจสอบทีหลัง
+                  {t('reviewLaterBtn')}
                 </button>
                 <button
                   type="button"
@@ -687,9 +726,9 @@ export const EmailSyncModal: React.FC<Props> = ({ isOpen, onClose, onComplete })
                   <span>
                     {isCompleted
                       ? pendingItems.length > 0
-                        ? `ตรวจสอบและเลือกทุกรายการ (${pendingItems.length} รายการ)`
-                        : 'เสร็จสิ้น & ดูพอร์ตการลงทุน'
-                      : 'ปิดหน้าต่าง'}
+                        ? t('reviewAllPendingBtn', { n: pendingItems.length })
+                        : t('finishViewPortfolioBtn')
+                      : t('btnClose')}
                   </span>
                   {isCompleted && <ArrowRight className="w-3.5 h-3.5" />}
                 </button>

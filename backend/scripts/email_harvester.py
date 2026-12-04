@@ -23,16 +23,22 @@ from email.header import decode_header
 import sqlite3
 import argparse
 import logging
-from datetime import datetime
+from datetime import datetime, timezone, timedelta
 import concurrent.futures
 import urllib.request
 import urllib.error
+
+ICT = timezone(timedelta(hours=7))
+
+def now_ict():
+    return datetime.now(ICT)
 
 # Structured Logging by Level (Observability & Production Standard)
 logger = logging.getLogger("email_harvester")
 logger.setLevel(logging.INFO)
 
 formatter = logging.Formatter("%(asctime)s [%(levelname)s] %(message)s", datefmt="%Y-%m-%d %H:%M:%S")
+formatter.converter = lambda secs=None: (now_ict() if secs is None else datetime.fromtimestamp(secs, ICT)).timetuple()
 
 console_handler = logging.StreamHandler(sys.stderr)
 console_handler.setFormatter(formatter)
@@ -252,28 +258,49 @@ def test_imap_connection(gmail_account, app_password):
 
 def decrypt_pdf_bytes(pdf_bytes, candidate_passwords):
     import pypdf
+    try:
+        from pypdf.errors import DependencyError
+    except Exception:
+        DependencyError = ()
     stream = io.BytesIO(pdf_bytes)
     try:
         reader = pypdf.PdfReader(stream)
         if not reader.is_encrypted:
+            _ = len(reader.pages)
             return reader, ""
-        
+
         for pwd in candidate_passwords:
             if not pwd:
                 continue
             try:
                 res = reader.decrypt(pwd)
                 if res in (1, 2):  # 1 = user password, 2 = owner password
+                    _ = len(reader.pages)
                     return reader, pwd
-            except Exception:
+            except DependencyError as dep_err:
+                logger.error("[PDF] Missing dependency for encrypted PDF: %s", dep_err)
+                return None, f"DependencyError: {dep_err}"
+            except Exception as e:
+                if "DependencyError" in type(e).__name__ or "cryptography" in str(e).lower():
+                    logger.error("[PDF] Missing dependency for encrypted PDF: %s", e)
+                    return None, f"DependencyError: {e}"
                 continue
         # Also try empty string
         try:
             if reader.decrypt("") in (1, 2):
+                _ = len(reader.pages)
                 return reader, ""
-        except Exception:
-            pass
+        except DependencyError as dep_err:
+            logger.error("[PDF] Missing dependency for encrypted PDF: %s", dep_err)
+            return None, f"DependencyError: {dep_err}"
+        except Exception as e:
+            if "DependencyError" in type(e).__name__ or "cryptography" in str(e).lower():
+                logger.error("[PDF] Missing dependency for encrypted PDF: %s", e)
+                return None, f"DependencyError: {e}"
         return None, "Failed to decrypt with candidate passwords"
+    except DependencyError as dep_err:
+        logger.error("[PDF] Missing dependency for PDF: %s", dep_err)
+        return None, f"DependencyError: {dep_err}"
     except Exception as e:
         return None, str(e)
 
@@ -566,7 +593,7 @@ def try_regex_parse_confirmation(pdf_text, broker_tag):
                         "platform": "DIME",
                         "fund_code": fcode.strip(),
                         "trans_type": "BUY" if side in ("SUB", "SWI") else "SELL",
-                        "trans_date": trans_date or datetime.now().strftime("%Y-%m-%d"),
+                        "trans_date": trans_date or now_ict().strftime("%Y-%m-%d"),
                         "units": round(units, 4),
                         "unit_price": round(nav, 4),
                         "total_amount": round(amt, 2),
@@ -593,7 +620,7 @@ def try_regex_parse_confirmation(pdf_text, broker_tag):
                             "platform": "DIME",
                             "fund_code": fcode.strip(),
                             "trans_type": "BUY" if side in ("SUB", "SWI") else "SELL",
-                            "trans_date": trans_date or datetime.now().strftime("%Y-%m-%d"),
+                            "trans_date": trans_date or now_ict().strftime("%Y-%m-%d"),
                             "units": round(units, 4),
                             "unit_price": round(nav, 4),
                             "total_amount": round(amt, 2),
@@ -1038,7 +1065,7 @@ def insert_pending(conn, user_id, sync_batch_id, platform, raw_fund_name, tx, so
     proj_id = match["proj_id"]
     fund_abbr = match["fund_abbr"] or raw_fund_name
 
-    trans_date = str(tx.get("trans_date") or datetime.now().strftime("%Y-%m-%d"))
+    trans_date = str(tx.get("trans_date") or now_ict().strftime("%Y-%m-%d"))
     trans_type = str(tx.get("trans_type") or "BUY").upper()
     total_amount = float(tx.get("total_amount") or 0.0)
     units = float(tx.get("units") or 0.0)
@@ -1194,8 +1221,8 @@ def encode_binary_sync_progress(state):
     emails_scanned = int(state.get("emails_scanned", 0))
     total_emails = int(state.get("total_emails", 0))
     attachments_found = int(state.get("attachments_found", 0))
-    new_tx_count = int(state.get("new_tx_count", 0))
-    skipped_tx_count = int(state.get("skipped_tx_count", 0))
+    new_tx_count = int(state.get("new_tx_count", state.get("transactions_inserted", 0)) or 0)
+    skipped_tx_count = int(state.get("skipped_tx_count", state.get("transactions_skipped", 0)) or 0)
     updated_at_unix_sec = int(time.time())
 
     status_text = str(state.get("status_text", ""))
@@ -1246,16 +1273,17 @@ def process_pdf_attachment_worker(task):
     Does not touch SQLite; returns extracted transactions and usage metadata.
     """
     pdf_data = task.get("pdf_data") or b""
-    filename = task.get("filename") or ""
     candidate_pwds = task.get("candidate_pwds") or []
     active_broker = task.get("active_broker") or ""
     gemini_api_key = task.get("gemini_api_key") or ""
 
     reader, used_pwd = decrypt_pdf_bytes(pdf_data, candidate_pwds)
     if not reader:
+        err_msg = str(used_pwd or "")
+        err_value = err_msg if err_msg.startswith("DependencyError:") else "decryption_failed"
         return {
             "success": False,
-            "error": "decryption_failed",
+            "error": err_value,
             "task": task,
             "used_pwd": None,
             "txs": [],
@@ -1320,39 +1348,28 @@ def process_pdf_attachment_worker(task):
         }
 
 def sync_gmail(user_id, gmail_account, app_password, dob_day, dob_month, dob_year_ce, dob_year_be, national_id_last5, db_path, gemini_api_key=None, max_emails=0, concurrency=5):
-    conn = sqlite3.connect(db_path, timeout=30.0)
-    conn.execute("PRAGMA journal_mode=WAL;")
-    conn.execute("PRAGMA busy_timeout=30000;")
-    c = conn.cursor()
-
-    # 0. Load Master Broker Configs dynamically from SQLite or config JSON
-    master_brokers = load_master_broker_configs(conn)
-    enabled_brokers = [b for b in master_brokers if b.get("enabled", True)]
-    passwords = generate_bank_passwords(dob_day, dob_month, dob_year_ce, dob_year_be, national_id_last5, enabled_brokers)
-    
-    senders = []
-    for b in enabled_brokers:
-        b_key = str(b.get("key", "")).upper().strip()
-        for s_email in b.get("sender_emails", []):
-            senders.append((b_key, s_email, b))
-
-    if not senders:
-        senders = [
-            ("TTB", "estatement@eservice.ttbbank.com", {}),
-            ("DIME", "no-reply@dime.co.th", {}),
-            ("SCB", "Registrar2@email.scb.co.th", {}),
-            ("KBANK", "ka.CyberInvest@kasikornasset.com", {}),
-            ("KBANK_PVD", "KA.Pvdcallcenter@kasikornasset.com", {}),
-        ]
+    conn = None
+    mail = None
+    executor = None
+    total_emails_scanned = 0
+    total_attachments_found = 0
+    total_txs_extracted = 0
+    inserted_count = 0
+    skipped_count = 0
+    total_prompt_tokens = 0
+    total_candidates_tokens = 0
+    total_tokens = 0
+    details = []
 
     progress_state = {
         "is_running": True,
         "completed": False,
         "cancelled": False,
+        "failed": False,
         "user_id": user_id,
         "broker": "STARTING",
         "broker_index": 0,
-        "total_brokers": len(senders),
+        "total_brokers": 5,
         "email_index": 0,
         "total_emails": 0,
         "current_subject": "",
@@ -1363,15 +1380,15 @@ def sync_gmail(user_id, gmail_account, app_password, dob_day, dob_month, dob_yea
         "transactions_skipped": 0,
         "tokens_used": {"prompt_tokens": 0, "candidates_tokens": 0, "total_tokens": 0},
         "status_text": "กำลังเชื่อมต่อกับ Gmail และตรวจสอบบัญชี...",
-        "started_at": datetime.now().isoformat(),
-        "updated_at": datetime.now().isoformat(),
+        "started_at": now_ict().isoformat(),
+        "updated_at": now_ict().isoformat(),
         "recent_logs": []
     }
     write_sync_progress(progress_state)
 
     def update_status(text, log_msg=None):
         progress_state["status_text"] = text
-        progress_state["updated_at"] = datetime.now().isoformat()
+        progress_state["updated_at"] = now_ict().isoformat()
         progress_state["emails_scanned"] = total_emails_scanned
         progress_state["attachments_found"] = total_attachments_found
         progress_state["transactions_inserted"] = inserted_count
@@ -1382,654 +1399,752 @@ def sync_gmail(user_id, gmail_account, app_password, dob_day, dob_month, dob_yea
             "total_tokens": total_tokens
         }
         if log_msg:
-            ts = datetime.now().strftime("%H:%M:%S")
+            ts = now_ict().strftime("%H:%M:%S")
             progress_state["recent_logs"].append(f"[{ts}] {log_msg}")
             if len(progress_state["recent_logs"]) > 25:
                 progress_state["recent_logs"] = progress_state["recent_logs"][-25:]
         write_sync_progress(progress_state)
 
-    conn = sqlite3.connect(db_path, timeout=30.0)
-    conn.execute("PRAGMA journal_mode=WAL;")
-    conn.execute("PRAGMA busy_timeout=30000;")
-    c = conn.cursor()
-
-    # 0. Ensure checkpoint cache tables exist
-    c.execute("""
-        CREATE TABLE IF NOT EXISTS processed_emails (
-            message_id TEXT PRIMARY KEY,
-            broker TEXT,
-            subject TEXT,
-            email_date TEXT,
-            tx_count INTEGER DEFAULT 0,
-            created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-        );
-    """)
-    c.execute("""
-        CREATE TABLE IF NOT EXISTS processed_attachments (
-            file_hash TEXT PRIMARY KEY,
-            filename TEXT,
-            tx_count INTEGER DEFAULT 0,
-            created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-        );
-    """)
-    c.execute("""
-        CREATE TABLE IF NOT EXISTS pvd_positions (
-            id TEXT PRIMARY KEY,
-            user_id TEXT NOT NULL DEFAULT 'default_user',
-            policy_code TEXT NOT NULL,
-            policy_name TEXT NOT NULL,
-            as_of_date TEXT NOT NULL,
-            units TEXT NOT NULL,
-            nav TEXT NOT NULL,
-            cost TEXT NOT NULL,
-            market_value TEXT NOT NULL,
-            unrealized_pl TEXT NOT NULL,
-            unrealized_pl_pct TEXT NOT NULL,
-            statement_file TEXT,
-            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-            UNIQUE(user_id, policy_code)
-        );
-    """)
-    c.execute("""
-        CREATE TABLE IF NOT EXISTS stock_transactions (
-            id TEXT PRIMARY KEY,
-            user_id TEXT NOT NULL DEFAULT 'default_user',
-            idempotency_key TEXT,
-            ticker TEXT NOT NULL,
-            company_name TEXT,
-            platform TEXT NOT NULL,
-            trans_type TEXT NOT NULL,
-            trans_date TEXT NOT NULL,
-            shares TEXT NOT NULL,
-            price_usd TEXT NOT NULL,
-            total_thb TEXT NOT NULL,
-            exchange_rate TEXT,
-            fee_thb TEXT DEFAULT '0.00',
-            note TEXT,
-            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-            UNIQUE(user_id, idempotency_key)
-        );
-    """)
-    c.execute("""
-        CREATE TABLE IF NOT EXISTS pending_transactions (
-            id               TEXT PRIMARY KEY,
-            user_id          TEXT NOT NULL DEFAULT 'default_user',
-            sync_batch_id    TEXT NOT NULL,
-            source_file      TEXT,
-            source_email     TEXT,
-            platform         TEXT NOT NULL,
-            raw_fund_name    TEXT NOT NULL,
-            proj_id          TEXT,
-            fund_abbr        TEXT,
-            fund_name_th     TEXT,
-            fund_name_en     TEXT,
-            match_confidence TEXT NOT NULL DEFAULT 'NONE',
-            trans_type       TEXT NOT NULL,
-            trans_date       TEXT NOT NULL,
-            units            TEXT NOT NULL,
-            unit_price       TEXT NOT NULL,
-            nav_source       TEXT NOT NULL DEFAULT 'PDF',
-            total_amount     TEXT NOT NULL,
-            fee              TEXT NOT NULL DEFAULT '0.00',
-            note             TEXT,
-            status           TEXT NOT NULL DEFAULT 'PENDING',
-            created_at       DATETIME DEFAULT CURRENT_TIMESTAMP,
-            updated_at       DATETIME DEFAULT CURRENT_TIMESTAMP
-        );
-    """)
-    conn.commit()
-    
-    sync_batch_id = f"batch_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}"
-    logger.info("[SYNC] Generated Staging Batch ID: %s", sync_batch_id)
-    
-    import pypdf
-    
-    mail = imaplib.IMAP4_SSL("imap.gmail.com", 993)
-    mail.login(gmail_account, app_password)
     try:
-        res_sel, _ = mail.select('"[Gmail]/All Mail"')
-        if res_sel != "OK":
+        conn = sqlite3.connect(db_path, timeout=30.0)
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA busy_timeout=30000;")
+        c = conn.cursor()
+
+        # 0. Load Master Broker Configs dynamically from SQLite or config JSON
+        master_brokers = load_master_broker_configs(conn)
+        enabled_brokers = [b for b in master_brokers if b.get("enabled", True)]
+        passwords = generate_bank_passwords(dob_day, dob_month, dob_year_ce, dob_year_be, national_id_last5, enabled_brokers)
+
+        senders = []
+        for b in enabled_brokers:
+            b_key = str(b.get("key", "")).upper().strip()
+            for s_email in b.get("sender_emails", []):
+                senders.append((b_key, s_email, b))
+
+        if not senders:
+            senders = [
+                ("TTB", "estatement@eservice.ttbbank.com", {}),
+                ("DIME", "no-reply@dime.co.th", {}),
+                ("SCB", "Registrar2@email.scb.co.th", {}),
+                ("KBANK", "ka.CyberInvest@kasikornasset.com", {}),
+                ("KBANK_PVD", "KA.Pvdcallcenter@kasikornasset.com", {}),
+            ]
+        progress_state["total_brokers"] = len(senders)
+
+        # 0. Ensure checkpoint cache tables exist
+        c.execute("""
+            CREATE TABLE IF NOT EXISTS processed_emails (
+                message_id TEXT PRIMARY KEY,
+                broker TEXT,
+                subject TEXT,
+                email_date TEXT,
+                tx_count INTEGER DEFAULT 0,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            );
+        """)
+        c.execute("""
+            CREATE TABLE IF NOT EXISTS processed_attachments (
+                file_hash TEXT PRIMARY KEY,
+                filename TEXT,
+                tx_count INTEGER DEFAULT 0,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            );
+        """)
+        c.execute("""
+            CREATE TABLE IF NOT EXISTS pvd_positions (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL DEFAULT 'default_user',
+                policy_code TEXT NOT NULL,
+                policy_name TEXT NOT NULL,
+                as_of_date TEXT NOT NULL,
+                units TEXT NOT NULL,
+                nav TEXT NOT NULL,
+                cost TEXT NOT NULL,
+                market_value TEXT NOT NULL,
+                unrealized_pl TEXT NOT NULL,
+                unrealized_pl_pct TEXT NOT NULL,
+                statement_file TEXT,
+                updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE(user_id, policy_code)
+            );
+        """)
+        c.execute("""
+            CREATE TABLE IF NOT EXISTS stock_transactions (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL DEFAULT 'default_user',
+                idempotency_key TEXT,
+                ticker TEXT NOT NULL,
+                company_name TEXT,
+                platform TEXT NOT NULL,
+                trans_type TEXT NOT NULL,
+                trans_date TEXT NOT NULL,
+                shares TEXT NOT NULL,
+                price_usd TEXT NOT NULL,
+                total_thb TEXT NOT NULL,
+                exchange_rate TEXT,
+                fee_thb TEXT DEFAULT '0.00',
+                note TEXT,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE(user_id, idempotency_key)
+            );
+        """)
+        c.execute("""
+            CREATE TABLE IF NOT EXISTS pending_transactions (
+                id               TEXT PRIMARY KEY,
+                user_id          TEXT NOT NULL DEFAULT 'default_user',
+                sync_batch_id    TEXT NOT NULL,
+                source_file      TEXT,
+                source_email     TEXT,
+                platform         TEXT NOT NULL,
+                raw_fund_name    TEXT NOT NULL,
+                proj_id          TEXT,
+                fund_abbr        TEXT,
+                fund_name_th     TEXT,
+                fund_name_en     TEXT,
+                match_confidence TEXT NOT NULL DEFAULT 'NONE',
+                trans_type       TEXT NOT NULL,
+                trans_date       TEXT NOT NULL,
+                units            TEXT NOT NULL,
+                unit_price       TEXT NOT NULL,
+                nav_source       TEXT NOT NULL DEFAULT 'PDF',
+                total_amount     TEXT NOT NULL,
+                fee              TEXT NOT NULL DEFAULT '0.00',
+                note             TEXT,
+                status           TEXT NOT NULL DEFAULT 'PENDING',
+                created_at       DATETIME DEFAULT CURRENT_TIMESTAMP,
+                updated_at       DATETIME DEFAULT CURRENT_TIMESTAMP
+            );
+        """)
+        conn.commit()
+
+        sync_batch_id = f"batch_{now_ict().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}"
+        logger.info("[SYNC] Generated Staging Batch ID: %s", sync_batch_id)
+
+        mail = imaplib.IMAP4_SSL("imap.gmail.com", 993)
+        mail.login(gmail_account, app_password)
+        try:
+            res_sel, _ = mail.select('"[Gmail]/All Mail"')
+            if res_sel != "OK":
+                mail.select("INBOX")
+        except Exception:
             mail.select("INBOX")
-    except Exception:
-        mail.select("INBOX")
-    
-    total_emails_scanned = 0
-    total_attachments_found = 0
-    total_txs_extracted = 0
-    inserted_count = 0
-    skipped_count = 0
-    total_prompt_tokens = 0
-    total_candidates_tokens = 0
-    total_tokens = 0
-    details = []
-    
-    logger.info("Starting Gmail harvest for user '%s'...", user_id)
-    update_status("เริ่มการสแกนอีเมล...", f"เข้าสู่ระบบ Gmail ({gmail_account}) สำเร็จ")
 
-    max_workers = max(1, min(int(concurrency or 5), 10))
-    executor = concurrent.futures.ThreadPoolExecutor(max_workers=max_workers)
-    in_flight_futures = {}
-    email_errors = {}
-    email_tx_counts = {}
-    email_attachment_expect = {}
-    email_attachment_done = {}
-    email_metadata = {}
+        logger.info("Starting Gmail harvest for user '%s'...", user_id)
+        update_status("เริ่มการสแกนอีเมล...", f"เข้าสู่ระบบ Gmail ({gmail_account}) สำเร็จ")
 
-    def drain_worker_result(res):
-        nonlocal inserted_count, skipped_count, total_prompt_tokens, total_candidates_tokens, total_tokens, total_txs_extracted
-        task = res["task"]
-        b_tag = task["broker_tag"]
-        fn = task["filename"]
-        pdf_h = task["pdf_hash"]
-        msg_id_hdr = task["message_id"]
-        subj = task["subject"]
-        e_date_hdr = task["email_date"]
-        
-        email_attachment_done[msg_id_hdr] = email_attachment_done.get(msg_id_hdr, 0) + 1
+        max_workers = max(1, min(int(concurrency or 5), 10))
+        executor = concurrent.futures.ThreadPoolExecutor(max_workers=max_workers)
+        in_flight_futures = {}
+        email_errors = {}
+        email_tx_counts = {}
+        email_attachment_expect = {}
+        email_attachment_done = {}
+        email_metadata = {}
 
-        if not res["success"]:
-            err = res.get("error", "unknown")
-            if err == "decryption_failed":
-                logger.warning("[%s] Decryption failed for '%s'", b_tag, fn)
-                details.append(f"Failed to decrypt {fn} from {task['sender_email']}")
+        def drain_worker_result(res):
+            nonlocal inserted_count, skipped_count, total_prompt_tokens, total_candidates_tokens, total_tokens, total_txs_extracted
+            task = res["task"]
+            b_tag = task["broker_tag"]
+            fn = task["filename"]
+            pdf_h = task["pdf_hash"]
+            msg_id_hdr = task["message_id"]
+            subj = task["subject"]
+
+            email_attachment_done[msg_id_hdr] = email_attachment_done.get(msg_id_hdr, 0) + 1
+
+            if not res["success"]:
+                err = str(res.get("error", "unknown"))
+                if err == "decryption_failed":
+                    logger.warning("[%s] Decryption failed for '%s'", b_tag, fn)
+                    details.append(f"Failed to decrypt {fn} from {task['sender_email']}")
+                elif err.startswith("DependencyError:"):
+                    logger.error("[%s] [✗] PDF DependencyError for '%s': %s", b_tag, fn, err)
+                    details.append(f"PDF dependency error for {fn}: {err}")
+                else:
+                    logger.error("[%s] [✗] Failed to parse '%s' via AI. Will NOT cache as processed to allow retry.", b_tag, fn)
+                    details.append(f"AI parsing failed for {fn} (will retry next sync)")
+                email_errors[msg_id_hdr] = True
+                return
+
+            used_pwd = res.get("used_pwd")
+            logger.info("[%s] [✓] Decrypted '%s' using password '%s'", b_tag, fn, used_pwd or '<none>')
+
+            if res.get("empty_pdf"):
+                c.execute("INSERT OR IGNORE INTO processed_attachments (file_hash, filename, tx_count) VALUES (?, ?, 0)",
+                          (pdf_h, fn))
+                conn.commit()
+                return
+
+            if res.get("regex_ok"):
+                logger.info("[%s] [✓] Regex Fast-Path parsed %d transactions from '%s' (0 Tokens used!)", b_tag, len(res.get("txs", [])), fn)
             else:
-                logger.error("[%s] [✗] Failed to parse '%s' via AI. Will NOT cache as processed to allow retry.", b_tag, fn)
-                details.append(f"AI parsing failed for {fn} (will retry next sync)")
-            email_errors[msg_id_hdr] = True
-            return
+                usg = res.get("usage", {})
+                total_prompt_tokens += usg.get("prompt_tokens", 0)
+                total_candidates_tokens += usg.get("candidates_tokens", 0)
+                total_tokens += usg.get("total_tokens", 0)
 
-        used_pwd = res.get("used_pwd")
-        logger.info("[%s] [✓] Decrypted '%s' using password '%s'", b_tag, fn, used_pwd or '<none>')
+            txs = res.get("txs", [])
+            pdf_tx_count = 0
+            is_offshore_stock = "offshore" in fn.lower() or "dimeos" in fn.lower()
 
-        if res.get("empty_pdf"):
-            c.execute("INSERT OR IGNORE INTO processed_attachments (file_hash, filename, tx_count) VALUES (?, ?, 0)",
-                      (pdf_h, fn))
-            conn.commit()
-            return
+            if is_offshore_stock:
+                for tx in txs:
+                    try:
+                        ticker = str(tx.get("fund_code") or tx.get("ticker") or "").upper().strip()
+                        if not ticker or ticker.lower() in BLACKLISTED_NAMES:
+                            continue
+                        shares = safe_float(tx.get("units"), 0.0)
+                        price_usd = safe_float(tx.get("unit_price"), 0.0)
+                        total_thb = safe_float(tx.get("total_amount"), 0.0)
+                        fee_thb = safe_float(tx.get("fee"), 0.0)
+                        if total_thb <= 0 and shares <= 0:
+                            continue
+                        t_date = str(tx.get("trans_date") or now_ict().strftime("%Y-%m-%d"))
+                        t_type = str(tx.get("trans_type") or "BUY").upper()
+                        note = str(tx.get("note") or f"Imported from {fn}")
 
-        if res.get("regex_ok"):
-            logger.info("[%s] [✓] Regex Fast-Path parsed %d transactions from '%s' (0 Tokens used!)", b_tag, len(res.get("txs", [])), fn)
-        else:
-            usg = res.get("usage", {})
-            total_prompt_tokens += usg.get("prompt_tokens", 0)
-            total_candidates_tokens += usg.get("candidates_tokens", 0)
-            total_tokens += usg.get("total_tokens", 0)
+                        exchange_rate = 0.0
+                        if shares > 0 and price_usd > 0:
+                            exchange_rate = round(total_thb / (shares * price_usd), 2)
 
-        txs = res.get("txs", [])
-        pdf_tx_count = 0
-        is_offshore_stock = "offshore" in fn.lower() or "dimeos" in fn.lower()
+                        stk_id = f"tx_stk_{uuid.uuid4().hex[:12]}"
+                        idem_key = compute_idempotency_key(user_id, "DIME_STOCK", ticker, t_date, t_type, shares, total_thb, note)
+                        c.execute("""
+                            INSERT INTO stock_transactions (id, user_id, idempotency_key, ticker, company_name, platform, trans_type, trans_date, shares, price_usd, total_thb, exchange_rate, fee_thb, note)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            ON CONFLICT(user_id, idempotency_key) DO NOTHING
+                        """, (stk_id, user_id, idem_key, ticker, ticker, "DIME", t_type, t_date, f"{shares:.4f}", f"{price_usd:.4f}", f"{total_thb:.2f}", f"{exchange_rate:.2f}", f"{fee_thb:.2f}", note))
+                        if c.rowcount > 0:
+                            inserted_count += 1
+                            logger.info("[+] [STOCK] Inserted %s %s (%.4f shares @ $%.2f, %.2f THB) into stock_transactions from %s", t_date, ticker, shares, price_usd, total_thb, fn)
+                        total_txs_extracted += 1
+                        pdf_tx_count += 1
+                    except Exception as ste:
+                        logger.error("[STOCK] Error inserting stock tx from %s: %s", fn, ste)
 
-        if is_offshore_stock:
+                c.execute("INSERT OR IGNORE INTO processed_attachments (file_hash, filename, tx_count) VALUES (?, ?, ?)",
+                          (pdf_h, fn, pdf_tx_count))
+                conn.commit()
+                email_tx_counts[msg_id_hdr] = email_tx_counts.get(msg_id_hdr, 0) + pdf_tx_count
+                return
+
             for tx in txs:
                 try:
-                    ticker = str(tx.get("fund_code") or tx.get("ticker") or "").upper().strip()
-                    if not ticker or ticker.lower() in BLACKLISTED_NAMES:
+                    fcode = tx.get("fund_code", "")
+                    if not fcode or str(fcode).lower() in BLACKLISTED_NAMES:
                         continue
-                    shares = safe_float(tx.get("units"), 0.0)
-                    price_usd = safe_float(tx.get("unit_price"), 0.0)
-                    total_thb = safe_float(tx.get("total_amount"), 0.0)
-                    fee_thb = safe_float(tx.get("fee"), 0.0)
-                    if total_thb <= 0 and shares <= 0:
+                    proj_id, fund_abbr = match_fund_in_db(conn, fcode)
+                    if not proj_id or not fund_abbr:
+                        logger.warning("Skipping invalid or blacklisted fund name: '%s'", fcode)
                         continue
-                    t_date = str(tx.get("trans_date") or datetime.now().strftime("%Y-%m-%d"))
-                    t_type = str(tx.get("trans_type") or "BUY").upper()
-                    note = str(tx.get("note") or f"Imported from {fn}")
+                    units = safe_float(tx.get("units"), 0.0)
+                    unit_price = safe_float(tx.get("unit_price"), 0.0)
+                    total_amount = safe_float(tx.get("total_amount"), 0.0)
+                    if total_amount <= 0 and units <= 0:
+                        continue
 
-                    exchange_rate = 0.0
-                    if shares > 0 and price_usd > 0:
-                        exchange_rate = round(total_thb / (shares * price_usd), 2)
+                    if total_amount > 0 and units > 0:
+                        calc_price = total_amount / units
+                        if unit_price > 500.0 or abs(units * unit_price - total_amount) > max(10.0, 0.1 * total_amount):
+                            logger.warning("[%s] Auto-corrected absurd unit_price %.4f -> %.4f (total_amount=%.2f, units=%.4f) in %s",
+                                           b_tag, unit_price, calc_price, total_amount, units, fn)
+                            unit_price = calc_price
 
-                    stk_id = f"tx_stk_{uuid.uuid4().hex[:12]}"
-                    idem_key = compute_idempotency_key(user_id, "DIME_STOCK", ticker, t_date, t_type, shares, total_thb, note)
-                    c.execute("""
-                        INSERT INTO stock_transactions (id, user_id, idempotency_key, ticker, company_name, platform, trans_type, trans_date, shares, price_usd, total_thb, exchange_rate, fee_thb, note)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        ON CONFLICT(user_id, idempotency_key) DO NOTHING
-                    """, (stk_id, user_id, idem_key, ticker, ticker, "DIME", t_type, t_date, f"{shares:.4f}", f"{price_usd:.4f}", f"{total_thb:.2f}", f"{exchange_rate:.2f}", f"{fee_thb:.2f}", note))
-                    if c.rowcount > 0:
-                        inserted_count += 1
-                        logger.info("[+] [STOCK] Inserted %s %s (%.4f shares @ $%.2f, %.2f THB) into stock_transactions from %s", t_date, ticker, shares, price_usd, total_thb, fn)
+                    t_date = str(tx.get("trans_date") or now_ict().strftime("%Y-%m-%d"))
+                    platform_code = resolve_platform_for_transaction(b_tag, tx.get("platform"), fcode)
+
                     total_txs_extracted += 1
                     pdf_tx_count += 1
-                except Exception as ste:
-                    logger.error("[STOCK] Error inserting stock tx from %s: %s", fn, ste)
+
+                    raw_fund = fcode
+                    inserted = insert_pending(
+                        conn, user_id, sync_batch_id, platform_code, raw_fund, tx,
+                        source_file=fn, source_email=subj
+                    )
+                    if inserted:
+                        inserted_count += 1
+                        logger.info("[+] [PENDING] Inserted %s %s (%.2f THB) from %s", t_date, raw_fund, total_amount, fn)
+                        details.append(f"Pending: {t_date} {raw_fund} ({total_amount:,.2f} THB) from {fn}")
+                    else:
+                        skipped_count += 1
+                        logger.debug("[*] Skipped duplicate pending %s %s from %s", t_date, raw_fund, fn)
+                except Exception as te:
+                    logger.error("[%s] Error inserting pending tx from %s: %s (tx: %s)", b_tag, fn, te, tx)
 
             c.execute("INSERT OR IGNORE INTO processed_attachments (file_hash, filename, tx_count) VALUES (?, ?, ?)",
                       (pdf_h, fn, pdf_tx_count))
             conn.commit()
             email_tx_counts[msg_id_hdr] = email_tx_counts.get(msg_id_hdr, 0) + pdf_tx_count
-            return
 
-        for tx in txs:
+        def drain_in_flight(wait_all=False):
+            nonlocal in_flight_futures
+            if not in_flight_futures:
+                return
+            if wait_all:
+                for fut in concurrent.futures.as_completed(list(in_flight_futures.keys())):
+                    task = in_flight_futures.get(fut) or {}
+                    try:
+                        res = fut.result()
+                        drain_worker_result(res)
+                    except Exception as we:
+                        b_tag = task.get("broker_tag", "SYNC")
+                        fn = task.get("filename", "<unknown>")
+                        msg_id_hdr = task.get("message_id", "")
+                        logger.error("[%s] [✗] Worker future failed for '%s': %s", b_tag, fn, we)
+                        if msg_id_hdr:
+                            email_errors[msg_id_hdr] = True
+                            email_attachment_done[msg_id_hdr] = email_attachment_done.get(msg_id_hdr, 0) + 1
+                in_flight_futures.clear()
+            else:
+                done, _ = concurrent.futures.wait(in_flight_futures.keys(), return_when=concurrent.futures.FIRST_COMPLETED)
+                for fut in done:
+                    task = in_flight_futures.pop(fut, {})
+                    try:
+                        res = fut.result()
+                        drain_worker_result(res)
+                    except Exception as we:
+                        b_tag = task.get("broker_tag", "SYNC")
+                        fn = task.get("filename", "<unknown>")
+                        msg_id_hdr = task.get("message_id", "")
+                        logger.error("[%s] [✗] Worker future failed for '%s': %s", b_tag, fn, we)
+                        if msg_id_hdr:
+                            email_errors[msg_id_hdr] = True
+                            email_attachment_done[msg_id_hdr] = email_attachment_done.get(msg_id_hdr, 0) + 1
+
+        for b_idx, (broker_tag, sender_email, broker_cfg) in enumerate(senders, 1):
+            progress_state["broker"] = broker_tag
+            progress_state["broker_index"] = b_idx
+            update_status(f"กำลังค้นหาอีเมลของ {broker_tag}...", f"[{broker_tag}] กำลังค้นหาอีเมลจาก {sender_email}...")
+            logger.info("Searching for %s emails from %s...", broker_tag, sender_email)
             try:
-                fcode = tx.get("fund_code", "")
-                if not fcode or str(fcode).lower() in BLACKLISTED_NAMES:
-                    continue
-                proj_id, fund_abbr = match_fund_in_db(conn, fcode)
-                if not proj_id or not fund_abbr:
-                    logger.warning("Skipping invalid or blacklisted fund name: '%s'", fcode)
-                    continue
-                units = safe_float(tx.get("units"), 0.0)
-                unit_price = safe_float(tx.get("unit_price"), 0.0)
-                total_amount = safe_float(tx.get("total_amount"), 0.0)
-                fee = safe_float(tx.get("fee"), 0.0)
-                if total_amount <= 0 and units <= 0:
-                    continue
-
-                if total_amount > 0 and units > 0:
-                    calc_price = total_amount / units
-                    if unit_price > 500.0 or abs(units * unit_price - total_amount) > max(10.0, 0.1 * total_amount):
-                        logger.warning("[%s] Auto-corrected absurd unit_price %.4f -> %.4f (total_amount=%.2f, units=%.4f) in %s",
-                                       b_tag, unit_price, calc_price, total_amount, units, fn)
-                        unit_price = calc_price
-
-                t_date = str(tx.get("trans_date") or datetime.now().strftime("%Y-%m-%d"))
-                platform_code = resolve_platform_for_transaction(b_tag, tx.get("platform"), fcode)
-                note = str(tx.get("note") or f"Imported from {fn}")
-
-                total_txs_extracted += 1
-                pdf_tx_count += 1
-
-                raw_fund = fcode
-                inserted = insert_pending(
-                    conn, user_id, sync_batch_id, platform_code, raw_fund, tx,
-                    source_file=fn, source_email=subj
-                )
-                if inserted:
-                    inserted_count += 1
-                    logger.info("[+] [PENDING] Inserted %s %s (%.2f THB) from %s", t_date, raw_fund, total_amount, fn)
-                    details.append(f"Pending: {t_date} {raw_fund} ({total_amount:,.2f} THB) from {fn}")
+                if "kplus" in sender_email.lower():
+                    status, data = mail.search(None, f'(FROM "{sender_email}" SUBJECT "Acknowledging")')
                 else:
-                    skipped_count += 1
-                    logger.debug("[*] Skipped duplicate pending %s %s from %s", t_date, raw_fund, fn)
-            except Exception as te:
-                logger.error("[%s] Error inserting pending tx from %s: %s (tx: %s)", b_tag, fn, te, tx)
+                    status, data = mail.search(None, f'(FROM "{sender_email}")')
+            except Exception as se:
+                logger.error("[%s] [✗] IMAP search failed for %s: %s", broker_tag, sender_email, se)
+                update_status(f"[{broker_tag}] เกิดข้อผิดพลาดในการค้นหาอีเมล", f"[{broker_tag}] [✗] ค้นหาอีเมลไม่สำเร็จ: {se}")
+                continue
 
-        c.execute("INSERT OR IGNORE INTO processed_attachments (file_hash, filename, tx_count) VALUES (?, ?, ?)",
-                  (pdf_h, fn, pdf_tx_count))
-        conn.commit()
-        email_tx_counts[msg_id_hdr] = email_tx_counts.get(msg_id_hdr, 0) + pdf_tx_count
+            if status != "OK" or not data or not data[0]:
+                logger.info("No messages found for %s.", broker_tag)
+                update_status(f"ไม่พบอีเมลของ {broker_tag}", f"[{broker_tag}] ไม่พบอีเมลใหม่ในกล่องข้อความ")
+                continue
 
-    def drain_in_flight(wait_all=False):
-        nonlocal in_flight_futures
-        if not in_flight_futures:
-            return
-        if wait_all:
-            for fut in concurrent.futures.as_completed(list(in_flight_futures.keys())):
-                res = fut.result()
-                drain_worker_result(res)
-            in_flight_futures.clear()
-        else:
-            done, _ = concurrent.futures.wait(in_flight_futures.keys(), return_when=concurrent.futures.FIRST_COMPLETED)
-            for fut in done:
-                res = fut.result()
-                drain_worker_result(res)
-                del in_flight_futures[fut]
+            msg_ids = data[0].split()
+            progress_state["total_emails"] = len(msg_ids)
+            update_status(f"[{broker_tag}] พบ {len(msg_ids)} อีเมล", f"[{broker_tag}] พบ {len(msg_ids)} อีเมล กำลังเริ่มสแกน...")
 
-    for b_idx, (broker_tag, sender_email, broker_cfg) in enumerate(senders, 1):
-        progress_state["broker"] = broker_tag
-        progress_state["broker_index"] = b_idx
-        update_status(f"กำลังค้นหาอีเมลของ {broker_tag}...", f"[{broker_tag}] กำลังค้นหาอีเมลจาก {sender_email}...")
-        logger.info("Searching for %s emails from %s...", broker_tag, sender_email)
-        if "kplus" in sender_email.lower():
-            status, data = mail.search(None, f'(FROM "{sender_email}" SUBJECT "Acknowledging")')
-        else:
-            status, data = mail.search(None, f'(FROM "{sender_email}")')
-        if status != "OK" or not data[0]:
-            logger.info("No messages found for %s.", broker_tag)
-            update_status(f"ไม่พบอีเมลของ {broker_tag}", f"[{broker_tag}] ไม่พบอีเมลใหม่ในกล่องข้อความ")
-            continue
-        
-        msg_ids = data[0].split()
-        progress_state["total_emails"] = len(msg_ids)
-        update_status(f"[{broker_tag}] พบ {len(msg_ids)} อีเมล", f"[{broker_tag}] พบ {len(msg_ids)} อีเมล กำลังเริ่มสแกน...")
+            # Dedicated Handler for KBANK_PVD (Approach 1: Latest Position Snapshot)
+            if broker_tag == "KBANK_PVD":
+                logger.info("[KBANK_PVD] Processing Provident Fund (PVD) Member Statements via Latest Position Snapshot...")
+                latest_pvd_date = ""
+                latest_pvd_holdings = []
+                latest_filename = ""
 
-        # Dedicated Handler for KBANK_PVD (Approach 1: Latest Position Snapshot)
-        if broker_tag == "KBANK_PVD":
-            logger.info("[KBANK_PVD] Processing Provident Fund (PVD) Member Statements via Latest Position Snapshot...")
-            latest_pvd_date = ""
-            latest_pvd_holdings = []
-            latest_filename = ""
-            
-            candidate_pwds = passwords.get("KBANK", []) + passwords.get("GENERAL", [])
-            for idx, msg_id in enumerate(msg_ids, 1):
+                candidate_pwds = passwords.get("KBANK_PVD", []) + passwords.get("KBANK", []) + passwords.get("GENERAL", [])
+                for idx, msg_id in enumerate(msg_ids, 1):
+                    total_emails_scanned += 1
+                    progress_state["email_index"] = idx
+                    progress_state["total_emails"] = len(msg_ids)
+                    update_status(
+                        f"[KBANK_PVD] [{idx}/{len(msg_ids)}] กำลังตรวจสอบรายงาน PVD...",
+                        f"[KBANK_PVD] [{idx}/{len(msg_ids)}] กำลังตรวจสอบรายงานกองทุนสำรองเลี้ยงชีพ"
+                    )
+                    try:
+                        res, msg_data = mail.fetch(msg_id, '(RFC822)')
+                    except Exception as fe:
+                        logger.error("[KBANK_PVD] [✗] Error fetching message %s: %s", msg_id, fe)
+                        continue
+                    if res != "OK" or not msg_data or not isinstance(msg_data[0], tuple):
+                        logger.warning("[KBANK_PVD] [✗] Unexpected IMAP fetch response for message %s: %s", msg_id, res)
+                        continue
+                    try:
+                        msg = email.message_from_bytes(msg_data[0][1])
+                    except Exception as me:
+                        logger.error("[KBANK_PVD] [✗] Error parsing email bytes for message %s: %s", msg_id, me)
+                        continue
+
+                    for part in msg.walk():
+                        fn = part.get_filename()
+                        if fn:
+                            fn = decode_mime_words(fn)
+                        if fn and fn.lower().endswith(".pdf"):
+                            try:
+                                pdf_data = part.get_payload(decode=True)
+                                if not pdf_data:
+                                    continue
+                                total_attachments_found += 1
+                                reader, pwd_or_err = decrypt_pdf_bytes(pdf_data, candidate_pwds)
+                                if not reader:
+                                    logger.error("[KBANK_PVD] [✗] Failed to decrypt '%s': %s", fn, pwd_or_err)
+                                    continue
+                                txt = "\n".join(p.extract_text() or "" for p in reader.pages)
+                                pvd_date, h_list = parse_kbank_pvd_statement(txt)
+                                if pvd_date and pvd_date >= latest_pvd_date and h_list:
+                                    latest_pvd_date = pvd_date
+                                    latest_pvd_holdings = h_list
+                                    latest_filename = fn
+                            except Exception as pe:
+                                logger.error("[KBANK_PVD] [✗] Failed to process PDF '%s': %s", fn, pe)
+                                continue
+
+                if latest_pvd_holdings:
+                    try:
+                        active_codes = []
+                        pvd_total_val = 0.0
+                        for h in latest_pvd_holdings:
+                            active_codes.append(h["code"])
+                            pvd_total_val += h["market_value"]
+                            pvd_id = f"pvd_{user_id}_{h['code']}"
+                            c.execute("""
+                                INSERT INTO pvd_positions (
+                                    id, user_id, policy_code, policy_name, as_of_date,
+                                    units, nav, cost, market_value, unrealized_pl, unrealized_pl_pct, statement_file, updated_at
+                                )
+                                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                                ON CONFLICT(user_id, policy_code) DO UPDATE SET
+                                    policy_name = excluded.policy_name,
+                                    as_of_date = excluded.as_of_date,
+                                    units = excluded.units,
+                                    nav = excluded.nav,
+                                    cost = excluded.cost,
+                                    market_value = excluded.market_value,
+                                    unrealized_pl = excluded.unrealized_pl,
+                                    unrealized_pl_pct = excluded.unrealized_pl_pct,
+                                    statement_file = excluded.statement_file,
+                                    updated_at = CURRENT_TIMESTAMP
+                            """, (
+                                pvd_id, user_id, h["code"], h["name"], h["as_of_date"],
+                                f"{h['units']:.4f}", f"{h['nav']:.4f}", f"{h['cost']:.2f}",
+                                f"{h['market_value']:.2f}", f"{h['unrealized_pl']:.2f}",
+                                f"{h['unrealized_pl_pct']:.2f}", latest_filename
+                            ))
+                        placeholders = ",".join("?" for _ in active_codes)
+                        c.execute(f"DELETE FROM pvd_positions WHERE user_id = ? AND policy_code NOT IN ({placeholders})", [user_id] + active_codes)
+                        conn.commit()
+                        logger.info("[KBANK_PVD] [✓] Synced latest PVD positions (As of %s): %d policies, Total Value: %.2f THB (from %s)", latest_pvd_date, len(latest_pvd_holdings), pvd_total_val, latest_filename)
+                        details.append(f"Synced PVD Snapshot as of {latest_pvd_date} ({pvd_total_val:,.2f} THB) from {latest_filename}")
+                    except Exception as db_err:
+                        logger.error("[KBANK_PVD] [✗] Failed to upsert PVD positions into DB: %s", db_err)
+                else:
+                    logger.info("[KBANK_PVD] No active PVD policies extracted.")
+                continue
+
+            if max_emails > 0:
+                logger.info("Found %d emails for %s. Processing up to %d latest...", len(msg_ids), broker_tag, max_emails)
+                target_ids = msg_ids[-max_emails:]
+            else:
+                logger.info("Found %d emails for %s. Full Historical Sweep (oldest to newest)...", len(msg_ids), broker_tag)
+                target_ids = msg_ids  # All emails in chronological order!
+
+            cfg_includes = [s.lower() for s in broker_cfg.get("subject_includes", [])]
+            cfg_excludes = [s.lower() for s in broker_cfg.get("subject_excludes", [])]
+
+            for idx, msg_id in enumerate(target_ids, 1):
                 total_emails_scanned += 1
-                res, msg_data = mail.fetch(msg_id, '(RFC822)')
-                if res != "OK":
+                progress_state["email_index"] = idx
+
+                # FAST HEADER PRE-CHECK: Fetch only Message-ID, Subject, Date (100x faster than downloading full PDF attachments)
+                try:
+                    res_hdr, hdr_data = mail.fetch(msg_id, '(BODY.PEEK[HEADER.FIELDS (MESSAGE-ID SUBJECT DATE)])')
+                except Exception as e:
+                    logger.warning("[%s] Error fetching header for msg %s: %s", broker_tag, msg_id, e)
                     continue
-                msg = email.message_from_bytes(msg_data[0][1])
+
+                if res_hdr != "OK" or not hdr_data or not isinstance(hdr_data[0], tuple):
+                    continue
+
+                hdr_msg = email.message_from_bytes(hdr_data[0][1])
+                message_id_header = (hdr_msg.get("Message-ID") or "").strip()
+                subject = decode_mime_words(hdr_msg.get("Subject", ""))
+                subj_lower = subject.lower()
+                email_date_header = (hdr_msg.get("Date") or "").strip()
+
+                # 1. Check if already processed in checkpoint table (instant skip!)
+                if message_id_header:
+                    c.execute("SELECT tx_count FROM processed_emails WHERE message_id = ?", (message_id_header,))
+                    if c.fetchone():
+                        logger.debug("[%s] [%d/%d] Skipping already-processed email: '%s' (0 Tokens)", broker_tag, idx, len(target_ids), subject[:40])
+                        if idx % 10 == 0 or idx == len(target_ids):
+                            progress_state["email_index"] = idx
+                            progress_state["total_emails"] = len(target_ids)
+                            update_status(f"[{broker_tag}] [{idx}/{len(target_ids)}] ข้ามอีเมลที่เคยสแกนแล้ว", f"[{broker_tag}] ข้ามอีเมลที่เคยสแกนแล้ว ({idx}/{len(target_ids)})")
+                        continue
+
+                # 2. Dynamic Subject Excludes Filter
+                skip_subject_keywords = [
+                    "statement of holding",
+                    "monthly statement",
+                    "ใบสรุปข้อมูลบัญชี",
+                    "สรุปข้อมูลการลงทุน",
+                    "reminding of waiting order",
+                    "เปิดบัญชีกองทุน",
+                    "ใบแจ้งยอดเงิน",
+                    "ใบรับรอง",
+                    "credit card",
+                    "บัตรเครดิต"
+                ] + cfg_excludes
+
+                if any(k in subj_lower for k in skip_subject_keywords):
+                    logger.debug("[%s] Skipping non-transaction email (holding statement/admin): '%s'", broker_tag, subject[:60])
+                    if message_id_header:
+                        c.execute("INSERT OR IGNORE INTO processed_emails (message_id, broker, subject, email_date, tx_count) VALUES (?, ?, ?, ?, 0)",
+                                  (message_id_header, broker_tag, subject, email_date_header))
+                        conn.commit()
+                    continue
+
+                # 3. Dynamic Subject Includes Filter (e.g. for KBANK confirmation)
+                if cfg_includes:
+                    if not any(k in subj_lower for k in cfg_includes):
+                        logger.debug("[%s] Skipping email not matching required subject keywords: '%s'", broker_tag, subject[:60])
+                        if message_id_header:
+                            c.execute("INSERT OR IGNORE INTO processed_emails (message_id, broker, subject, email_date, tx_count) VALUES (?, ?, ?, ?, 0)",
+                                      (message_id_header, broker_tag, subject, email_date_header))
+                            conn.commit()
+                        continue
+                elif broker_tag == "KBANK":
+                    if "confirming investment unit transactions" not in subj_lower and "ยืนยันการทำรายการหน่วยลงทุน" not in subj_lower:
+                        logger.debug("[KBANK] Skipping non-confirmation KBANK email: '%s'", subject[:60])
+                        if message_id_header:
+                            c.execute("INSERT OR IGNORE INTO processed_emails (message_id, broker, subject, email_date, tx_count) VALUES (?, ?, ?, ?, 0)",
+                                      (message_id_header, broker_tag, subject, email_date_header))
+                            conn.commit()
+                        continue
+
+                # 4. Fetch full RFC822 payload ONLY for confirmed new transaction emails
+                try:
+                    res, msg_data = mail.fetch(msg_id, '(RFC822)')
+                except Exception as fe:
+                    logger.warning("[%s] [✗] Error fetching RFC822 for msg %s: %s", broker_tag, msg_id, fe)
+                    continue
+                if res != "OK" or not msg_data or not isinstance(msg_data[0], tuple):
+                    continue
+
+                raw_email = msg_data[0][1]
+                msg = email.message_from_bytes(raw_email)
+
+                logger.info("[%s] [%d/%d] Processing new email: '%s'...", broker_tag, idx, len(target_ids), subject[:60])
+                progress_state["current_subject"] = subject
+                progress_state["email_index"] = idx
+                progress_state["total_emails"] = len(target_ids)
+                update_status(f"[{broker_tag}] [{idx}/{len(target_ids)}] {subject[:45]}", f"[{broker_tag}] [{idx}/{len(target_ids)}] {subject[:50]}")
+                email_tx_count = 0
+                email_had_error = False
+                email_queued_attachments = 0
+
+                # 1. Kasikorn Funds body table & K PLUS Order Emails
+                if broker_tag == "KBANK":
+                    html_body = ""
+                    for part in msg.walk():
+                        if part.get_content_type() in ("text/html", "text/plain"):
+                            payload = part.get_payload(decode=True)
+                            if payload:
+                                enc = (part.get_content_charset() or "utf-8").lower().strip()
+                                if enc in ("windows-874", "win-874", "tis-620", "tis620", "cp874"):
+                                    enc = "cp874"
+                                try:
+                                    body_str = payload.decode(enc, errors="replace")
+                                except Exception:
+                                    try:
+                                        body_str = payload.decode("cp874", errors="replace")
+                                    except Exception:
+                                        body_str = payload.decode("utf-8", errors="replace")
+                                if body_str:
+                                    html_body = body_str
+                                if part.get_content_type() == "text/html":
+                                    break
+                    if html_body:
+                        txs = parse_html_table_kasikorn(html_body)
+                        if not txs:
+                            txs = parse_kplus_order_email(html_body, conn)
+                        for tx in txs:
+                            total_txs_extracted += 1
+                            email_tx_count += 1
+                            raw_fund = tx["fund_code"]
+                            try:
+                                inserted = insert_pending(
+                                    conn, user_id, sync_batch_id, tx["platform"], raw_fund, tx,
+                                    source_file="KBank_Email_Table", source_email=subject
+                                )
+                                if inserted:
+                                    inserted_count += 1
+                                    logger.info("[+] [PENDING] Inserted %s %s (%.2f THB) from KBank email", tx['trans_date'], raw_fund, tx['total_amount'])
+                                    details.append(f"Pending: {tx['trans_date']} {raw_fund} {tx['total_amount']} THB")
+                                else:
+                                    skipped_count += 1
+                                    logger.debug("[*] Skipped duplicate pending %s %s", tx['trans_date'], raw_fund)
+                            except Exception as e:
+                                logger.error("DB pending insert error: %s", e)
+                        conn.commit()
+
+                # 2. Check for attachments (PDF) -> Dispatched to Concurrent Worker Pool
                 for part in msg.walk():
-                    fn = part.get_filename()
-                    if fn:
-                        fn = decode_mime_words(fn)
-                    if fn and fn.lower().endswith(".pdf"):
+                    content_disposition = str(part.get("Content-Disposition", ""))
+                    filename = part.get_filename()
+                    if filename:
+                        filename = decode_mime_words(filename)
+
+                    fn_lower = filename.lower() if filename else ""
+                    skip_pdf_keywords = [
+                        "statement of holding",
+                        "statement_of_holding",
+                        "monthly_statement",
+                        "monthly statement",
+                        "stm20",
+                        "stm_",
+                        "open_account",
+                        "suittest",
+                        "fatca",
+                        "terms",
+                        "condition",
+                        "consent"
+                    ]
+                    if any(skip_kw in fn_lower for skip_kw in skip_pdf_keywords):
+                        logger.debug("[%s] Skipping monthly holding / administrative PDF: '%s'", broker_tag, filename)
+                        continue
+
+                    if broker_tag == "TTB" and "confirmation note" not in fn_lower:
+                        logger.debug("[%s] Skipping non-confirmation-note TTB PDF: '%s'", broker_tag, filename)
+                        continue
+
+                    if broker_tag == "DIME" and "confirmationnote" not in fn_lower and "confirmation note" not in fn_lower:
+                        logger.debug("[%s] Skipping non-confirmation-note Dime PDF: '%s'", broker_tag, filename)
+                        continue
+
+                    if (filename and filename.lower().endswith(".pdf")) or "attachment" in content_disposition.lower():
                         pdf_data = part.get_payload(decode=True)
                         if not pdf_data:
                             continue
-                        reader, _ = decrypt_pdf_bytes(pdf_data, candidate_pwds)
-                        if reader:
-                            txt = "\n".join(p.extract_text() or "" for p in reader.pages)
-                            pvd_date, h_list = parse_kbank_pvd_statement(txt)
-                            if pvd_date and pvd_date >= latest_pvd_date and h_list:
-                                latest_pvd_date = pvd_date
-                                latest_pvd_holdings = h_list
-                                latest_filename = fn
-            
-            if latest_pvd_holdings:
-                active_codes = []
-                pvd_total_val = 0.0
-                for h in latest_pvd_holdings:
-                    active_codes.append(h["code"])
-                    pvd_total_val += h["market_value"]
-                    pvd_id = f"pvd_{user_id}_{h['code']}"
-                    c.execute("""
-                        INSERT INTO pvd_positions (
-                            id, user_id, policy_code, policy_name, as_of_date,
-                            units, nav, cost, market_value, unrealized_pl, unrealized_pl_pct, statement_file, updated_at
-                        )
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
-                        ON CONFLICT(user_id, policy_code) DO UPDATE SET
-                            policy_name = excluded.policy_name,
-                            as_of_date = excluded.as_of_date,
-                            units = excluded.units,
-                            nav = excluded.nav,
-                            cost = excluded.cost,
-                            market_value = excluded.market_value,
-                            unrealized_pl = excluded.unrealized_pl,
-                            unrealized_pl_pct = excluded.unrealized_pl_pct,
-                            statement_file = excluded.statement_file,
-                            updated_at = CURRENT_TIMESTAMP
-                    """, (
-                        pvd_id, user_id, h["code"], h["name"], h["as_of_date"],
-                        f"{h['units']:.4f}", f"{h['nav']:.4f}", f"{h['cost']:.2f}",
-                        f"{h['market_value']:.2f}", f"{h['unrealized_pl']:.2f}",
-                        f"{h['unrealized_pl_pct']:.2f}", latest_filename
-                    ))
-                placeholders = ",".join("?" for _ in active_codes)
-                c.execute(f"DELETE FROM pvd_positions WHERE user_id = ? AND policy_code NOT IN ({placeholders})", [user_id] + active_codes)
-                conn.commit()
-                logger.info("[KBANK_PVD] [✓] Synced latest PVD positions (As of %s): %d policies, Total Value: %.2f THB (from %s)", latest_pvd_date, len(latest_pvd_holdings), pvd_total_val, latest_filename)
-                details.append(f"Synced PVD Snapshot as of {latest_pvd_date} ({pvd_total_val:,.2f} THB) from {latest_filename}")
-            else:
-                logger.info("[KBANK_PVD] No active PVD policies extracted.")
-            continue
-        if max_emails > 0:
-            logger.info("Found %d emails for %s. Processing up to %d latest...", len(msg_ids), broker_tag, max_emails)
-            target_ids = msg_ids[-max_emails:]
-        else:
-            logger.info("Found %d emails for %s. Full Historical Sweep (oldest to newest)...", len(msg_ids), broker_tag)
-            target_ids = msg_ids  # All emails in chronological order!
-        
-        cfg_includes = [s.lower() for s in broker_cfg.get("subject_includes", [])]
-        cfg_excludes = [s.lower() for s in broker_cfg.get("subject_excludes", [])]
 
-        for idx, msg_id in enumerate(target_ids, 1):
-            total_emails_scanned += 1
-            progress_state["email_index"] = idx
+                        pdf_hash = hashlib.sha256(pdf_data).hexdigest()
+                        c.execute("SELECT tx_count FROM processed_attachments WHERE file_hash = ?", (pdf_hash,))
+                        if c.fetchone():
+                            logger.debug("[%s] Skipping already-processed PDF '%s' (hash: %s, 0 Tokens)", broker_tag, filename, pdf_hash[:8])
+                            continue
 
-            # FAST HEADER PRE-CHECK: Fetch only Message-ID, Subject, Date (100x faster than downloading full PDF attachments)
+                        total_attachments_found += 1
+                        active_broker = resolve_platform_for_transaction(broker_tag)
+                        candidate_pwds = passwords.get(active_broker, []) + passwords.get("GENERAL", [])
+
+                        task = {
+                            "pdf_data": pdf_data,
+                            "filename": filename,
+                            "pdf_hash": pdf_hash,
+                            "candidate_pwds": candidate_pwds,
+                            "active_broker": active_broker,
+                            "broker_tag": broker_tag,
+                            "sender_email": sender_email,
+                            "gemini_api_key": gemini_api_key,
+                            "message_id": message_id_header,
+                            "subject": subject,
+                            "email_date": email_date_header,
+                        }
+                        email_queued_attachments += 1
+                        logger.info("[%s] Queuing attachment '%s' for concurrent worker parsing...", broker_tag, filename)
+                        fut = executor.submit(process_pdf_attachment_worker, task)
+                        in_flight_futures[fut] = task
+
+                        # Bound memory and prevent overwhelming: drain when in-flight pool is full
+                        if len(in_flight_futures) >= max_workers * 2:
+                            drain_in_flight(wait_all=False)
+
+                # Record email message_id into checkpoint cache if no attachments were queued (e.g. KBank HTML table)
+                if message_id_header and email_queued_attachments == 0 and not email_had_error:
+                    c.execute("INSERT OR IGNORE INTO processed_emails (message_id, broker, subject, email_date, tx_count) VALUES (?, ?, ?, ?, ?)",
+                              (message_id_header, broker_tag, subject, email_date_header, email_tx_count))
+                    conn.commit()
+
+            # Drain all remaining worker futures for this broker
+            drain_in_flight(wait_all=True)
+
+            # Mark all fully-processed emails for this broker in checkpoint table
+            for m_id, att_count in list(email_attachment_expect.items()):
+                if email_attachment_done.get(m_id, 0) >= att_count and not email_errors.get(m_id):
+                    meta = email_metadata.get(m_id, {})
+                    c.execute("INSERT OR IGNORE INTO processed_emails (message_id, broker, subject, email_date, tx_count) VALUES (?, ?, ?, ?, ?)",
+                              (m_id, meta.get("broker", broker_tag), meta.get("subject", ""), meta.get("email_date", ""), email_tx_counts.get(m_id, 0)))
+                    conn.commit()
+
+        # Update last_sync_at in user_settings
+        now_str = now_ict().isoformat()
+        c.execute("UPDATE user_settings SET last_sync_at = ? WHERE user_id = ?", (now_str, user_id))
+        conn.commit()
+
+        logger.info("=" * 60)
+        logger.info("🎉 [✓] Gmail Harvest & Email Sync COMPLETED successfully!")
+        logger.info("📊 Summary: %d emails scanned | %d attachments found", total_emails_scanned, total_attachments_found)
+        logger.info("📥 Transactions: %d extracted | %d inserted | %d skipped (duplicates)", total_txs_extracted, inserted_count, skipped_count)
+        logger.info("🪙 Tokens used: %s prompt + %s candidates = %s total tokens", f"{total_prompt_tokens:,}", f"{total_candidates_tokens:,}", f"{total_tokens:,}")
+        logger.info("=" * 60)
+
+        res = {
+            "success": True,
+            "emails_scanned": total_emails_scanned,
+            "attachments_found": total_attachments_found,
+            "transactions_extracted": total_txs_extracted,
+            "transactions_inserted": inserted_count,
+            "transactions_skipped": skipped_count,
+            "tokens_used": {
+                "prompt_tokens": total_prompt_tokens,
+                "candidates_tokens": total_candidates_tokens,
+                "total_tokens": total_tokens
+            },
+            "details": details[:20]
+        }
+        progress_state["is_running"] = False
+        progress_state["completed"] = True
+        progress_state["failed"] = False
+        progress_state["broker"] = "COMPLETED"
+        progress_state["status_text"] = "การสแกนและนำเข้าข้อมูลเสร็จสิ้นเรียบร้อยแล้ว"
+        progress_state["finished_at"] = now_ict().isoformat()
+        progress_state["result"] = res
+        update_status("การสแกนและนำเข้าข้อมูลเสร็จสิ้นเรียบร้อยแล้ว", f"🎉 สำเร็จ! สแกน {total_emails_scanned} อีเมล, นำเข้า {inserted_count} รายการ")
+        return res
+    except Exception as e:
+        logger.error("[ERROR] Fatal error in sync_gmail: %s", e, exc_info=True)
+        progress_state["is_running"] = False
+        progress_state["completed"] = False
+        progress_state["failed"] = True
+        progress_state["error_message"] = str(e)
+        progress_state["status_text"] = f"เกิดข้อผิดพลาด: {str(e)}"
+        progress_state["updated_at"] = now_ict().isoformat()
+        progress_state["finished_at"] = now_ict().isoformat()
+        ts = now_ict().strftime("%H:%M:%S")
+        progress_state["recent_logs"].append(f"[{ts}] [ERROR] {str(e)}")
+        if len(progress_state["recent_logs"]) > 25:
+            progress_state["recent_logs"] = progress_state["recent_logs"][-25:]
+        write_sync_progress(progress_state)
+        return {
+            "success": False,
+            "error": str(e),
+            "emails_scanned": total_emails_scanned,
+            "attachments_found": total_attachments_found,
+            "transactions_extracted": total_txs_extracted,
+            "transactions_inserted": inserted_count,
+            "transactions_skipped": skipped_count,
+        }
+    finally:
+        if executor is not None:
             try:
-                res_hdr, hdr_data = mail.fetch(msg_id, '(BODY.PEEK[HEADER.FIELDS (MESSAGE-ID SUBJECT DATE)])')
-            except Exception as e:
-                logger.warning("[%s] Error fetching header for msg %s: %s", broker_tag, msg_id, e)
-                continue
-
-            if res_hdr != "OK" or not hdr_data or not isinstance(hdr_data[0], tuple):
-                continue
-
-            hdr_msg = email.message_from_bytes(hdr_data[0][1])
-            message_id_header = (hdr_msg.get("Message-ID") or "").strip()
-            subject = decode_mime_words(hdr_msg.get("Subject", ""))
-            subj_lower = subject.lower()
-            email_date_header = (hdr_msg.get("Date") or "").strip()
-
-            # 1. Check if already processed in checkpoint table (instant skip!)
-            if message_id_header:
-                c.execute("SELECT tx_count FROM processed_emails WHERE message_id = ?", (message_id_header,))
-                if c.fetchone():
-                    logger.debug("[%s] [%d/%d] Skipping already-processed email: '%s' (0 Tokens)", broker_tag, idx, len(target_ids), subject[:40])
-                    if idx % 10 == 0 or idx == len(target_ids):
-                        progress_state["email_index"] = idx
-                        progress_state["total_emails"] = len(target_ids)
-                        update_status(f"[{broker_tag}] [{idx}/{len(target_ids)}] ข้ามอีเมลที่เคยสแกนแล้ว", f"[{broker_tag}] ข้ามอีเมลที่เคยสแกนแล้ว ({idx}/{len(target_ids)})")
-                    continue
-
-            # 2. Dynamic Subject Excludes Filter
-            skip_subject_keywords = [
-                "statement of holding",
-                "monthly statement",
-                "ใบสรุปข้อมูลบัญชี",
-                "สรุปข้อมูลการลงทุน",
-                "reminding of waiting order",
-                "เปิดบัญชีกองทุน",
-                "ใบแจ้งยอดเงิน",
-                "ใบรับรอง",
-                "credit card",
-                "บัตรเครดิต"
-            ] + cfg_excludes
-
-            if any(k in subj_lower for k in skip_subject_keywords):
-                logger.debug("[%s] Skipping non-transaction email (holding statement/admin): '%s'", broker_tag, subject[:60])
-                if message_id_header:
-                    c.execute("INSERT OR IGNORE INTO processed_emails (message_id, broker, subject, email_date, tx_count) VALUES (?, ?, ?, ?, 0)",
-                              (message_id_header, broker_tag, subject, email_date_header))
-                    conn.commit()
-                continue
-
-            # 3. Dynamic Subject Includes Filter (e.g. for KBANK confirmation)
-            if cfg_includes:
-                if not any(k in subj_lower for k in cfg_includes):
-                    logger.debug("[%s] Skipping email not matching required subject keywords: '%s'", broker_tag, subject[:60])
-                    if message_id_header:
-                        c.execute("INSERT OR IGNORE INTO processed_emails (message_id, broker, subject, email_date, tx_count) VALUES (?, ?, ?, ?, 0)",
-                                  (message_id_header, broker_tag, subject, email_date_header))
-                        conn.commit()
-                    continue
-            elif broker_tag == "KBANK":
-                if "confirming investment unit transactions" not in subj_lower and "ยืนยันการทำรายการหน่วยลงทุน" not in subj_lower:
-                    logger.debug("[KBANK] Skipping non-confirmation KBANK email: '%s'", subject[:60])
-                    if message_id_header:
-                        c.execute("INSERT OR IGNORE INTO processed_emails (message_id, broker, subject, email_date, tx_count) VALUES (?, ?, ?, ?, 0)",
-                                  (message_id_header, broker_tag, subject, email_date_header))
-                        conn.commit()
-                    continue
-
-            # 4. Fetch full RFC822 payload ONLY for confirmed new transaction emails
-            res, msg_data = mail.fetch(msg_id, '(RFC822)')
-            if res != "OK" or not msg_data or not isinstance(msg_data[0], tuple):
-                continue
-            
-            raw_email = msg_data[0][1]
-            msg = email.message_from_bytes(raw_email)
-
-            logger.info("[%s] [%d/%d] Processing new email: '%s'...", broker_tag, idx, len(target_ids), subject[:60])
-            progress_state["current_subject"] = subject
-            progress_state["email_index"] = idx
-            progress_state["total_emails"] = len(target_ids)
-            update_status(f"[{broker_tag}] [{idx}/{len(target_ids)}] {subject[:45]}", f"[{broker_tag}] [{idx}/{len(target_ids)}] {subject[:50]}")
-            email_tx_count = 0
-            email_had_error = False
-            email_queued_attachments = 0
-            
-            # 1. Kasikorn Funds body table & K PLUS Order Emails
-            if broker_tag == "KBANK":
-                html_body = ""
-                for part in msg.walk():
-                    if part.get_content_type() in ("text/html", "text/plain"):
-                        payload = part.get_payload(decode=True)
-                        if payload:
-                            enc = (part.get_content_charset() or "utf-8").lower().strip()
-                            if enc in ("windows-874", "win-874", "tis-620", "tis620", "cp874"):
-                                enc = "cp874"
-                            try:
-                                body_str = payload.decode(enc, errors="replace")
-                            except Exception:
-                                try:
-                                    body_str = payload.decode("cp874", errors="replace")
-                                except Exception:
-                                    body_str = payload.decode("utf-8", errors="replace")
-                            if body_str:
-                                html_body = body_str
-                            if part.get_content_type() == "text/html":
-                                break
-                if html_body:
-                    txs = parse_html_table_kasikorn(html_body)
-                    if not txs:
-                        txs = parse_kplus_order_email(html_body, conn)
-                    for tx in txs:
-                        total_txs_extracted += 1
-                        email_tx_count += 1
-                        raw_fund = tx["fund_code"]
-                        try:
-                            inserted = insert_pending(
-                                conn, user_id, sync_batch_id, tx["platform"], raw_fund, tx,
-                                source_file="KBank_Email_Table", source_email=subject
-                            )
-                            if inserted:
-                                inserted_count += 1
-                                logger.info("[+] [PENDING] Inserted %s %s (%.2f THB) from KBank email", tx['trans_date'], raw_fund, tx['total_amount'])
-                                details.append(f"Pending: {tx['trans_date']} {raw_fund} {tx['total_amount']} THB")
-                            else:
-                                skipped_count += 1
-                                logger.debug("[*] Skipped duplicate pending %s %s", tx['trans_date'], raw_fund)
-                        except Exception as e:
-                            logger.error("DB pending insert error: %s", e)
-                    conn.commit()
-            
-            # 2. Check for attachments (PDF) -> Dispatched to Concurrent Worker Pool
-            for part in msg.walk():
-                content_disposition = str(part.get("Content-Disposition", ""))
-                filename = part.get_filename()
-                if filename:
-                    filename = decode_mime_words(filename)
-                
-                fn_lower = filename.lower() if filename else ""
-                skip_pdf_keywords = [
-                    "statement of holding",
-                    "statement_of_holding",
-                    "monthly_statement",
-                    "monthly statement",
-                    "stm20",
-                    "stm_",
-                    "open_account",
-                    "suittest",
-                    "fatca",
-                    "terms",
-                    "condition",
-                    "consent"
-                ]
-                if any(skip_kw in fn_lower for skip_kw in skip_pdf_keywords):
-                    logger.debug("[%s] Skipping monthly holding / administrative PDF: '%s'", broker_tag, filename)
-                    continue
-
-                if broker_tag == "TTB" and "confirmation note" not in fn_lower:
-                    logger.debug("[%s] Skipping non-confirmation-note TTB PDF: '%s'", broker_tag, filename)
-                    continue
-
-                if broker_tag == "DIME" and "confirmationnote" not in fn_lower and "confirmation note" not in fn_lower:
-                    logger.debug("[%s] Skipping non-confirmation-note Dime PDF: '%s'", broker_tag, filename)
-                    continue
-                
-                if (filename and filename.lower().endswith(".pdf")) or "attachment" in content_disposition.lower():
-                    pdf_data = part.get_payload(decode=True)
-                    if not pdf_data:
-                        continue
-                    
-                    pdf_hash = hashlib.sha256(pdf_data).hexdigest()
-                    c.execute("SELECT tx_count FROM processed_attachments WHERE file_hash = ?", (pdf_hash,))
-                    if c.fetchone():
-                        logger.debug("[%s] Skipping already-processed PDF '%s' (hash: %s, 0 Tokens)", broker_tag, filename, pdf_hash[:8])
-                        continue
-
-                    total_attachments_found += 1
-                    active_broker = resolve_platform_for_transaction(broker_tag)
-                    candidate_pwds = passwords.get(active_broker, []) + passwords.get("GENERAL", [])
-                    
-                    task = {
-                        "pdf_data": pdf_data,
-                        "filename": filename,
-                        "pdf_hash": pdf_hash,
-                        "candidate_pwds": candidate_pwds,
-                        "active_broker": active_broker,
-                        "broker_tag": broker_tag,
-                        "sender_email": sender_email,
-                        "gemini_api_key": gemini_api_key,
-                        "message_id": message_id_header,
-                        "subject": subject,
-                        "email_date": email_date_header,
-                    }
-                    email_queued_attachments += 1
-                    logger.info("[%s] Queuing attachment '%s' for concurrent worker parsing...", broker_tag, filename)
-                    fut = executor.submit(process_pdf_attachment_worker, task)
-                    in_flight_futures[fut] = task
-
-                    # Bound memory and prevent overwhelming: drain when in-flight pool is full
-                    if len(in_flight_futures) >= max_workers * 2:
-                        drain_in_flight(wait_all=False)
-
-            # Record email message_id into checkpoint cache if no attachments were queued (e.g. KBank HTML table)
-            if message_id_header and email_queued_attachments == 0 and not email_had_error:
-                c.execute("INSERT OR IGNORE INTO processed_emails (message_id, broker, subject, email_date, tx_count) VALUES (?, ?, ?, ?, ?)",
-                          (message_id_header, broker_tag, subject, email_date_header, email_tx_count))
-                conn.commit()
-
-        # Drain all remaining worker futures for this broker
-        drain_in_flight(wait_all=True)
-
-        # Mark all fully-processed emails for this broker in checkpoint table
-        for m_id, att_count in list(email_attachment_expect.items()):
-            if email_attachment_done.get(m_id, 0) >= att_count and not email_errors.get(m_id):
-                meta = email_metadata.get(m_id, {})
-                c.execute("INSERT OR IGNORE INTO processed_emails (message_id, broker, subject, email_date, tx_count) VALUES (?, ?, ?, ?, ?)",
-                          (m_id, meta.get("broker", broker_tag), meta.get("subject", ""), meta.get("email_date", ""), email_tx_counts.get(m_id, 0)))
-                conn.commit()
-
-    try:
-        executor.shutdown(wait=True)
-    except Exception:
-        pass
-    
-    # Update last_sync_at in user_settings
-    now_str = datetime.now().isoformat()
-    c.execute("UPDATE user_settings SET last_sync_at = ? WHERE user_id = ?", (now_str, user_id))
-    conn.commit()
-    conn.close()
-    
-    try:
-        mail.close()
-        mail.logout()
-    except Exception:
-        pass
-    
-    logger.info("=" * 60)
-    logger.info("🎉 [✓] Gmail Harvest & Email Sync COMPLETED successfully!")
-    logger.info("📊 Summary: %d emails scanned | %d attachments found", total_emails_scanned, total_attachments_found)
-    logger.info("📥 Transactions: %d extracted | %d inserted | %d skipped (duplicates)", total_txs_extracted, inserted_count, skipped_count)
-    logger.info("🪙 Tokens used: %s prompt + %s candidates = %s total tokens", f"{total_prompt_tokens:,}", f"{total_candidates_tokens:,}", f"{total_tokens:,}")
-    logger.info("=" * 60)
-    
-    res = {
-        "success": True,
-        "emails_scanned": total_emails_scanned,
-        "attachments_found": total_attachments_found,
-        "transactions_extracted": total_txs_extracted,
-        "transactions_inserted": inserted_count,
-        "transactions_skipped": skipped_count,
-        "tokens_used": {
-            "prompt_tokens": total_prompt_tokens,
-            "candidates_tokens": total_candidates_tokens,
-            "total_tokens": total_tokens
-        },
-        "details": details[:20]
-    }
-    progress_state["is_running"] = False
-    progress_state["completed"] = True
-    progress_state["broker"] = "COMPLETED"
-    progress_state["status_text"] = "การสแกนและนำเข้าข้อมูลเสร็จสิ้นเรียบร้อยแล้ว"
-    progress_state["finished_at"] = datetime.now().isoformat()
-    progress_state["result"] = res
-    update_status("การสแกนและนำเข้าข้อมูลเสร็จสิ้นเรียบร้อยแล้ว", f"🎉 สำเร็จ! สแกน {total_emails_scanned} อีเมล, นำเข้า {inserted_count} รายการ")
-    return res
+                executor.shutdown(wait=True)
+            except Exception:
+                pass
+        if mail is not None:
+            try:
+                mail.close()
+            except Exception:
+                pass
+            try:
+                mail.logout()
+            except Exception:
+                pass
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
 
 def main():
     parser = argparse.ArgumentParser(description="Gmail Mutual Fund Harvester")

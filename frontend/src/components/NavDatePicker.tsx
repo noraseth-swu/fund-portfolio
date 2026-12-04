@@ -1,7 +1,21 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Calendar, ChevronLeft, ChevronRight, ChevronDown, Sparkles } from 'lucide-react';
 import { getNavDatesForMonth } from '../lib/api';
-import { useI18n } from '../lib/i18n';
+import { useI18n, type TranslationKey } from '../lib/i18n';
+
+const MONTH_FULL_KEYS: TranslationKey[] = [
+  'monthFull01', 'monthFull02', 'monthFull03', 'monthFull04',
+  'monthFull05', 'monthFull06', 'monthFull07', 'monthFull08',
+  'monthFull09', 'monthFull10', 'monthFull11', 'monthFull12',
+];
+const MONTH_SHORT_KEYS: TranslationKey[] = [
+  'monthShort01', 'monthShort02', 'monthShort03', 'monthShort04',
+  'monthShort05', 'monthShort06', 'monthShort07', 'monthShort08',
+  'monthShort09', 'monthShort10', 'monthShort11', 'monthShort12',
+];
+const WEEKDAY_KEYS: TranslationKey[] = [
+  'weekday0', 'weekday1', 'weekday2', 'weekday3', 'weekday4', 'weekday5', 'weekday6',
+];
 
 interface Props {
   value: string; // YYYY-MM-DD
@@ -36,7 +50,7 @@ export const NavDatePicker: React.FC<Props> = ({
   onChange,
   className = '',
 }) => {
-  const { locale } = useI18n();
+  const { locale, t } = useI18n();
   const [isOpen, setIsOpen] = useState(false);
   const [calendarView, setCalendarView] = useState<CalendarView>('days');
   const containerRef = useRef<HTMLDivElement>(null);
@@ -157,25 +171,8 @@ export const NavDatePicker: React.FC<Props> = ({
   const firstDayIndex = new Date(normYear, viewMonth, 1).getDay(); // 0 is Sunday
 
   // Month names
-  const monthNamesTh = [
-    'มกราคม', 'กุมภาพันธ์', 'มีนาคม', 'เมษายน', 'พฤษภาคม', 'มิถุนายน',
-    'กรกฎาคม', 'สิงหาคม', 'กันยายน', 'ตุลาคม', 'พฤศจิกายน', 'ธันวาคม',
-  ];
-  const monthNamesEn = [
-    'January', 'February', 'March', 'April', 'May', 'June',
-    'July', 'August', 'September', 'October', 'November', 'December',
-  ];
-  const shortMonthNamesTh = [
-    'ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.',
-    'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.',
-  ];
-  const shortMonthNamesEn = [
-    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
-  ];
-
-  const currentMonthName = locale === 'th' ? monthNamesTh[viewMonth] : monthNamesEn[viewMonth];
-  const shortMonthNames = locale === 'th' ? shortMonthNamesTh : shortMonthNamesEn;
+  const currentMonthName = t(MONTH_FULL_KEYS[viewMonth]);
+  const shortMonthNames = MONTH_SHORT_KEYS.map((k) => t(k));
   const displayYear = locale === 'th' ? normYear + 543 : normYear;
 
   // Decade years (12 items)
@@ -184,9 +181,7 @@ export const NavDatePicker: React.FC<Props> = ({
   const decadeStartDisplay = locale === 'th' ? normDecadeStart + 543 : normDecadeStart;
   const decadeEndDisplay = locale === 'th' ? normDecadeStart + 11 + 543 : normDecadeStart + 11;
 
-  const weekdayNames = locale === 'th'
-    ? ['อา', 'จ', 'อ', 'พ', 'พฤ', 'ศ', 'ส']
-    : ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'];
+  const weekdayNames = WEEKDAY_KEYS.map((k) => t(k));
 
   const tradingDaysCount = Object.keys(navMap).length;
   const hasFund = Boolean(projId || fundAbbr);
@@ -240,7 +235,7 @@ export const NavDatePicker: React.FC<Props> = ({
                   setCalendarView('months');
                 }}
                 className="px-2.5 py-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-bold text-slate-800 dark:text-white transition cursor-pointer flex items-center gap-1 group"
-                title={locale === 'th' ? 'คลิกเพื่อเลือกเดือน' : 'Click to select month'}
+                title={t('clickToSelectMonth')}
               >
                 <span>{currentMonthName} {displayYear}</span>
                 <ChevronDown className="w-3.5 h-3.5 text-slate-400 group-hover:text-indigo-500 transition-colors" />
@@ -255,7 +250,7 @@ export const NavDatePicker: React.FC<Props> = ({
                   setCalendarView('years');
                 }}
                 className="px-2.5 py-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-bold text-slate-800 dark:text-white transition cursor-pointer flex items-center gap-1 group"
-                title={locale === 'th' ? 'คลิกเพื่อเลือกปี' : 'Click to select year'}
+                title={t('clickToSelectYear')}
               >
                 <span>{displayYear}</span>
                 <ChevronDown className="w-3.5 h-3.5 text-slate-400 group-hover:text-indigo-500 transition-colors" />
@@ -346,16 +341,16 @@ export const NavDatePicker: React.FC<Props> = ({
                 <div className="mb-2.5 px-2.5 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800/80 text-[11px] text-emerald-800 dark:text-emerald-300 flex items-center justify-between shadow-xs">
                   <span className="flex items-center gap-1.5">
                     <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-                    <span>วันที่มี NAV: <strong className="font-mono text-emerald-900 dark:text-emerald-100">{tradingDaysCount} วัน</strong></span>
+                    <span>{t('navAvailableDaysLabel')} <strong className="font-mono text-emerald-900 dark:text-emerald-100">{t('daysCountUnit', { n: tradingDaysCount })}</strong></span>
                   </span>
                   {loadingNav && (
-                    <span className="text-slate-400 text-[10px] animate-spin font-sans">กำลังดึง SEC...</span>
+                    <span className="text-slate-400 text-[10px] animate-spin font-sans">{t('fetchingSecShort')}</span>
                   )}
                 </div>
               ) : (
                 <div className="mb-2.5 px-2.5 py-1.5 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800/60 text-[11px] text-amber-800 dark:text-amber-300 flex items-center gap-1.5 shadow-xs">
                   <Sparkles className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
-                  <span>เลือกกองทุนก่อนเพื่อไฮไลท์วันที่มีราคา NAV</span>
+                  <span>{t('selectFundFirstNavHint')}</span>
                 </div>
               )}
 
@@ -392,7 +387,7 @@ export const NavDatePicker: React.FC<Props> = ({
                         onChange(dateStr, nav);
                         setIsOpen(false);
                       }}
-                      title={nav ? `วันที่ ${dateStr} • NAV: ${nav}` : dateStr}
+                      title={nav ? t('dateNavTooltip', { date: dateStr, nav }) : dateStr}
                       className={`h-8 rounded-lg text-xs font-mono flex flex-col items-center justify-center relative transition-all cursor-pointer ${
                         isSelected
                           ? 'bg-indigo-600 text-white font-bold ring-2 ring-indigo-400 shadow-md'
@@ -421,7 +416,7 @@ export const NavDatePicker: React.FC<Props> = ({
               onClick={setToday}
               className="text-indigo-600 dark:text-indigo-400 hover:underline font-semibold transition cursor-pointer"
             >
-              {locale === 'th' ? 'วันนี้' : 'Today'}
+              {t('todayLabel')}
             </button>
             <button
               type="button"
@@ -431,7 +426,7 @@ export const NavDatePicker: React.FC<Props> = ({
               }}
               className="text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200 transition cursor-pointer"
             >
-              {locale === 'th' ? 'ปิด' : 'Close'}
+              {t('closeShortLabel')}
             </button>
           </div>
         </div>

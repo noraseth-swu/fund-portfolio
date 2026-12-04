@@ -183,21 +183,13 @@ export const TransactionModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, 
       const res = await getNavByDate(pid, dt, fabbr);
       if (res && res.nav && parseFloat(res.nav) > 0) {
         handleUnitPriceChange(res.nav.toString());
-        toast.success(
-          locale === 'th'
-            ? `ดึงราคา NAV สำเร็จ: ${parseFloat(res.nav).toFixed(4)} บาท`
-            : `Fetched NAV: ${parseFloat(res.nav).toFixed(4)}`
-        );
+        toast.success(t('fetchNavSuccess', { nav: parseFloat(res.nav).toFixed(4) }));
       } else {
-        toast.warning(
-          locale === 'th'
-            ? `ไม่พบราคา NAV ณ วันที่ ${dt} (อาจเป็นวันหยุดทำการ)`
-            : `No NAV record found for ${dt}`
-        );
+        toast.warning(t('fetchNavNotFound', { date: dt }));
       }
     } catch (e) {
       console.warn('Could not fetch NAV for date:', e);
-      toast.error(locale === 'th' ? 'เกิดข้อผิดพลาดในการดึงราคา NAV' : 'Failed to fetch NAV');
+      toast.error(t('fetchNavError'));
     } finally {
       setLoadingNavDate(false);
     }
@@ -268,7 +260,7 @@ export const TransactionModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, 
 
     const targetProjId = (projId || searchQuery).trim();
     if (!targetProjId) {
-      setError(locale === 'th' ? 'กรุณาระบุหรือเลือกกองทุน' : 'Please select or enter a fund');
+      setError(t('selectFundRequired'));
       return;
     }
 
@@ -295,12 +287,12 @@ export const TransactionModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, 
     }
 
     if (!finalUnits || isNaN(parseFloat(finalUnits)) || parseFloat(finalUnits) <= 0) {
-      setError(locale === 'th' ? 'กรุณาระบุจำนวนหน่วยลงทุน (หรือระบุยอดเงินลงทุนและ NAV)' : 'Units Allocated is required');
+      setError(t('unitsOrAmountRequired'));
       return;
     }
 
     if (!finalUnitPrice || isNaN(parseFloat(finalUnitPrice)) || parseFloat(finalUnitPrice) <= 0) {
-      setError(locale === 'th' ? 'กรุณาระบุราคาต่อหน่วย (NAV)' : 'Unit Price (NAV) is required');
+      setError(t('priceRequired'));
       return;
     }
 
@@ -341,12 +333,12 @@ export const TransactionModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, 
       onSuccess({
         type: editTransaction && editTransaction.id ? 'update' : 'create',
         message: editTransaction && editTransaction.id
-          ? (locale === 'th' ? 'อัพเดตรายการธุรกรรมเรียบร้อยแล้ว' : 'Transaction updated successfully')
-          : (locale === 'th' ? 'บันทึกรายการธุรกรรมเรียบร้อยแล้ว' : 'Transaction saved successfully'),
+          ? t('txUpdatedSuccess')
+          : t('txSavedSuccess'),
       });
       onClose();
     } catch (err: any) {
-      setError(err.message || (locale === 'th' ? 'เกิดข้อผิดพลาดในการบันทึกรายการ' : 'Failed to save transaction'));
+      setError(err.message || t('saveError'));
     } finally {
       setLoading(false);
     }
@@ -356,7 +348,7 @@ export const TransactionModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, 
     setError(null);
     const validRows = batchRows.filter((r) => r.fundAbbr.trim() && parseFloat(r.units) > 0 && parseFloat(r.unitPrice) > 0);
     if (validRows.length === 0) {
-      setError(locale === 'th' ? 'กรุณากรอกข้อมูลกองทุน หน่วย และราคาให้ครบถ้วนอย่างน้อย 1 รายการ' : 'Please fill fund, units, and price for at least 1 row');
+      setError(t('batchInvalidRowsError'));
       return;
     }
 
@@ -384,7 +376,7 @@ export const TransactionModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, 
       onSuccess({
         type: 'batch',
         count: validRows.length,
-        message: locale === 'th' ? `บันทึกรายการธุรกรรมสำเร็จ ${validRows.length} รายการ` : `Saved ${validRows.length} transactions successfully`,
+        message: t('batchSavedSuccess', { n: validRows.length }),
       });
       onClose();
     } catch (err: any) {
@@ -398,7 +390,7 @@ export const TransactionModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, 
     setError(null);
     const validRows = batchRows.filter((r) => r.fundAbbr.trim() && parseFloat(r.units) > 0 && parseFloat(r.unitPrice) > 0);
     if (validRows.length === 0) {
-      setError(locale === 'th' ? 'กรุณากรอกข้อมูลกองทุน หน่วย และราคาให้ครบถ้วนอย่างน้อย 1 รายการ' : 'Please fill fund, units, and price for at least 1 row');
+      setError(t('batchInvalidRowsError'));
       return;
     }
 
@@ -471,16 +463,16 @@ export const TransactionModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, 
             <h2 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-white flex items-center gap-2">
               <span>
                 {editTransaction
-                  ? (locale === 'th' ? 'แก้ไขรายการธุรกรรม' : 'Edit Transaction')
+                  ? t('editTransactionTitle')
                   : t('recordTransaction')}
               </span>
             </h2>
             <p className="text-xs text-slate-600 dark:text-slate-400">
               {editTransaction
-                ? (locale === 'th' ? 'แก้ไขข้อมูลกองทุน วันที่ จำนวนหน่วย ราคา หรือค่าธรรมเนียม' : 'Update fund details, date, units, price, or fees')
+                ? t('editTransactionSubtitle')
                 : entryMode === 'batch'
-                ? (locale === 'th' ? 'กรอกรายการหลายแถวพร้อมกัน ค้นหากองทุน SEC อัตโนมัติ' : 'Enter multiple transactions at once with SEC fund lookup')
-                : (locale === 'th' ? 'กรอกรายการทีละหนึ่งรายการเข้าสู่พอร์ต' : 'Enter a single transaction into portfolio')}
+                ? t('batchTransactionSubtitle')
+                : t('singleTransactionSubtitle')}
             </p>
           </div>
 
@@ -699,7 +691,7 @@ export const TransactionModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, 
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="block text-slate-700 dark:text-slate-300 font-medium mb-1.5">
-                  {t('amountThb') || 'ยอดเงินลงทุน (บาท)'}
+                  {t('amountThb')}
                 </label>
                 <input
                   type="number"
@@ -713,7 +705,7 @@ export const TransactionModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, 
 
               <div>
                 <label className="block text-slate-700 dark:text-slate-300 font-medium mb-1.5">
-                  {t('feeLabel') || 'ค่าธรรมเนียม (บาท)'}
+                  {t('feeLabel')}
                 </label>
                 <input
                   type="number"
@@ -731,21 +723,21 @@ export const TransactionModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, 
               <div>
                 <div className="flex items-center justify-between mb-1.5">
                   <label className="text-slate-700 dark:text-slate-300 font-medium">
-                    {t('navPriceLabel') || 'ราคาต่อหน่วย (NAV)'} <span className="text-rose-500">*</span>
+                    {t('navPriceLabel')} <span className="text-rose-500">*</span>
                   </label>
                   <button
                     type="button"
                     onClick={() => fetchNavForDate()}
                     disabled={loadingNavDate || !transDate || !(projId || fundAbbr || searchQuery)}
                     className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-semibold bg-indigo-50 hover:bg-indigo-100 text-indigo-700 dark:bg-indigo-950/70 dark:hover:bg-indigo-900 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 transition cursor-pointer disabled:opacity-40 shadow-2xs"
-                    title="ดึงราคา NAV ของกองทุน ณ วันที่ทำรายการจากฐานข้อมูล"
+                    title={t('fetchNavTooltip')}
                   >
                     {loadingNavDate ? (
                       <RefreshCw className="w-3 h-3 animate-spin text-indigo-600 dark:text-indigo-400" />
                     ) : (
                       <Sparkles className="w-3 h-3 text-indigo-600 dark:text-indigo-400" />
                     )}
-                    <span>{locale === 'th' ? 'ดึงราคา NAV' : 'Fetch NAV'}</span>
+                    <span>{t('fetchNavBtn')}</span>
                   </button>
                 </div>
                 <input
@@ -761,7 +753,7 @@ export const TransactionModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, 
               <div>
                 <div className="flex items-center justify-between mb-1.5">
                   <label className="text-slate-700 dark:text-slate-300 font-medium">
-                    {t('unitsLabel') || 'จำนวนหน่วยลงทุน'} <span className="text-rose-500">*</span>
+                    {t('unitsLabel')} <span className="text-rose-500">*</span>
                   </label>
                   <span className="text-[10px] text-slate-400 font-mono">AIMC 4-Dec</span>
                 </div>
@@ -799,7 +791,7 @@ export const TransactionModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, 
             {/* ปุ่ม Submit */}
             <div className="pt-2 flex justify-between items-center">
               <span className="text-xs text-slate-600 dark:text-slate-400 font-mono">
-                {t('totalAmount') || 'มูลค่ารวม'}: <span className="font-bold text-slate-900 dark:text-white text-sm">฿{totalCalculated}</span>
+                {t('totalAmount')}: <span className="font-bold text-slate-900 dark:text-white text-sm">{t('thbAmount', { amount: totalCalculated })}</span>
               </span>
 
               <div className="flex gap-2">
@@ -842,12 +834,17 @@ export const TransactionModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, 
             <div className="pt-3 border-t border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="flex items-center gap-4 text-xs text-slate-300">
                 <span>
-                  {locale === 'th' ? 'จำนวนแถว' : 'Rows'}: <span className="font-bold text-white font-mono">{batchRows.length}</span>
+                  {t('rowsLabel')}: <span className="font-bold text-white font-mono">{batchRows.length}</span>
                 </span>
                 <span>
-                  {t('totalAmount') || 'มูลค่ารวม'}:{' '}
+                  {t('totalAmount')}:{' '}
                   <span className="font-bold text-emerald-400 font-mono text-sm">
-                    ฿{batchTotalAmount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    {t('thbAmount', {
+                      amount: batchTotalAmount.toLocaleString(undefined, {
+                        minimumFractionDigits: 2,
+                        maximumFractionDigits: 2,
+                      }),
+                    })}
                   </span>
                 </span>
               </div>

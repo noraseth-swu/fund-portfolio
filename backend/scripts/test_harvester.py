@@ -13,6 +13,12 @@ import builtins
 import os
 import sys
 import sqlite3
+import io
+import json
+import logging
+import tempfile
+from datetime import timezone, timedelta
+from unittest.mock import patch, MagicMock
 
 SCRIPTS_DIR = os.path.dirname(os.path.abspath(__file__))
 HARVESTER_PATH = os.path.join(SCRIPTS_DIR, "email_harvester.py")
@@ -171,10 +177,22 @@ SCBAM
                 proj_name_en TEXT
             )
         """)
+        c.execute("""
+            CREATE TABLE fund_aliases (
+                alias TEXT PRIMARY KEY,
+                proj_id TEXT,
+                canonical_abbr TEXT,
+                display_name TEXT
+            )
+        """)
         c.execute("INSERT INTO funds VALUES ('M001', 'ONE-EUROEQ', 'กองทุนเปิด วรรณ ยูโรเปี้ยน อิควิตี้ ฟันด์', 'ONE EUROPEAN EQUITY FUND')")
         c.execute("INSERT INTO funds VALUES ('M002', 'SCBNDQ', 'กองทุนเปิดไทยพาณิชย์ หุ้นยูเอส เอ็นดีคิว', 'SCB US Equity NDQ')")
         c.execute("INSERT INTO funds VALUES ('M003', 'ES-USTECH', 'กองทุนเปิดอีสต์สปริง US Information Technology', 'Eastspring US Information Technology')")
         c.execute("INSERT INTO funds VALUES ('M004', 'TSF', 'กองทุนเปิด ทิสโก้ สแตรทิจิก ฟันด์', 'TISCO Strategic Fund')")
+        c.execute("INSERT INTO fund_aliases VALUES ('ONE-EUROPEAN', 'M001', 'ONE-EUROEQ', 'ONE-EUROEQ')")
+        c.execute("INSERT INTO fund_aliases VALUES ('NDQ(E)', 'M002', 'SCBNDQ(E)', 'SCBNDQ(E)')")
+        c.execute("INSERT INTO fund_aliases VALUES ('EASTSPRING-USTECH', 'M003', 'ES-USTECH', 'ES-USTECH')")
+        c.execute("INSERT INTO fund_aliases VALUES ('TISCOSTRAT', 'M004', 'TSF', 'TSF')")
         conn.commit()
 
         # 1. ONE-EUROPEAN alias -> ONE-EUROEQ (EXACT)
@@ -460,6 +478,152 @@ SCBAM
         self.assertEqual(txs[1]["trans_type"], "SELL")
         self.assertEqual(txs[1]["total_amount"], 9000.00)
         self.assertEqual(txs[1]["units"], 1000.0)
+
+    def test_aes256_pdf_encrypt_decrypt_and_extract_text(self):
+        """Verify cryptography works with pypdf AES-256 encryption, decrypt_pdf_bytes, and extract_text()"""
+        import pypdf
+        from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+
+        writer = pypdf.PdfWriter()
+        page = writer.add_blank_page(width=300, height=300)
+        font_dict = DictionaryObject({
+            NameObject("/Type"): NameObject("/Font"),
+            NameObject("/Subtype"): NameObject("/Type1"),
+            NameObject("/BaseFont"): NameObject("/Helvetica"),
+        })
+        font_ref = writer._add_object(font_dict)
+        page[NameObject("/Resources")] = DictionaryObject({
+            NameObject("/Font"): DictionaryObject({NameObject("/F1"): font_ref})
+        })
+        stream = DecodedStreamObject()
+        stream.set_data(b"BT /F1 12 Tf 20 200 Td (KBANK PVD AES256 TEST) Tj ET")
+        page[NameObject("/Contents")] = writer._add_object(stream)
+        writer.encrypt("05032518", algorithm="AES-256")
+
+        buf = io.BytesIO()
+        writer.write(buf)
+        encrypted_bytes = buf.getvalue()
+
+        reader, used_pwd = self.harvester.decrypt_pdf_bytes(encrypted_bytes, ["wrong123", "05032518"])
+        self.assertIsNotNone(reader)
+        self.assertEqual(used_pwd, "05032518")
+        extracted = "\n".join(p.extract_text() or "" for p in reader.pages)
+        self.assertIn("KBANK PVD AES256 TEST", extracted)
+
+    def test_decrypt_pdf_bytes_surfaces_dependency_error(self):
+        """Verify DependencyError is surfaced explicitly rather than swallowed as wrong password"""
+        from pypdf.errors import DependencyError
+
+        fake_reader = MagicMock()
+        fake_reader.is_encrypted = True
+        fake_reader.decrypt.side_effect = DependencyError("cryptography>=3.1 is required for AES algorithm")
+
+        with patch("pypdf.PdfReader", return_value=fake_reader):
+            reader, err = self.harvester.decrypt_pdf_bytes(b"%PDF-1.7", ["05032518"])
+            self.assertIsNone(reader)
+            self.assertTrue(err.startswith("DependencyError:"))
+
+    def test_ict_timezone_and_formatter_converter(self):
+        """Verify now_ict() and logging formatter always emit UTC+7 timestamps"""
+        now_val = self.harvester.now_ict()
+        self.assertEqual(now_val.utcoffset(), timedelta(hours=7))
+        self.assertEqual(self.harvester.ICT, timezone(timedelta(hours=7)))
+
+        # Epoch 0.0 is 1970-01-01 00:00:00 UTC -> 1970-01-01 07:00:00 ICT
+        st_epoch = self.harvester.formatter.converter(0.0)
+        self.assertEqual((st_epoch.tm_year, st_epoch.tm_mon, st_epoch.tm_mday, st_epoch.tm_hour), (1970, 1, 1, 7))
+
+        st_none = self.harvester.formatter.converter(None)
+        self.assertIsNotNone(st_none)
+
+        record = logging.LogRecord("email_harvester", logging.INFO, __file__, 1, "ICT check", (), None)
+        record.created = 0.0
+        formatted = self.harvester.formatter.format(record)
+        self.assertTrue(formatted.startswith("1970-01-01 07:00:00 [INFO] ICT check"))
+
+    def test_sync_gmail_fatal_error_sets_failed_progress_and_cleans_up(self):
+        """Verify sync_gmail records failed=True and error_message on fatal exception and closes DB"""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = os.path.join(tmpdir, "test.db")
+            prog_json = os.path.join(tmpdir, "sync_progress.json")
+            prog_bin = os.path.join(tmpdir, "sync_progress.bin")
+
+            conn = sqlite3.connect(db_path)
+            conn.execute("CREATE TABLE IF NOT EXISTS user_settings (user_id TEXT PRIMARY KEY, last_sync_at TEXT)")
+            conn.execute("INSERT INTO user_settings VALUES ('u1', NULL)")
+            conn.commit()
+            conn.close()
+
+            with patch.object(self.harvester, "PROGRESS_FILE", prog_json), \
+                 patch.object(self.harvester, "PROGRESS_BIN_FILE", prog_bin), \
+                 patch.object(self.harvester.imaplib, "IMAP4_SSL", side_effect=RuntimeError("IMAP connection refused")):
+                res = self.harvester.sync_gmail(
+                    "u1", "user@example.com", "secret", "01", "01", "1990", "2533", "12345", db_path
+                )
+
+            self.assertFalse(res["success"])
+            self.assertIn("IMAP connection refused", res["error"])
+            self.assertTrue(os.path.exists(prog_json))
+            self.assertTrue(os.path.exists(prog_bin))
+
+            with open(prog_json, "r", encoding="utf-8") as f:
+                state = json.load(f)
+            self.assertFalse(state["is_running"])
+            self.assertFalse(state["completed"])
+            self.assertTrue(state["failed"])
+            self.assertEqual(state["error_message"], "IMAP connection refused")
+            self.assertTrue(any("[ERROR]" in line for line in state["recent_logs"]))
+
+    def test_kbank_pvd_bad_pdf_and_fetch_error_resilience(self):
+        """Verify KBANK_PVD logs errors per message/attachment without crashing sync_gmail"""
+        from email.mime.multipart import MIMEMultipart
+        from email.mime.application import MIMEApplication
+
+        bad_msg = MIMEMultipart()
+        bad_msg["Subject"] = "PVD Member Statement"
+        att = MIMEApplication(b"corrupted-not-a-pdf", _subtype="pdf")
+        att.add_header("Content-Disposition", "attachment", filename="pvd_bad.pdf")
+        bad_msg.attach(att)
+
+        fake_mail = MagicMock()
+        fake_mail.select.return_value = ("OK", [b"1"])
+        fake_mail.search.return_value = ("OK", [b"1 2"])
+        fake_mail.fetch.side_effect = [
+            ("OK", [(b"1 (RFC822)", bad_msg.as_bytes())]),
+            RuntimeError("Transient IMAP fetch reset"),
+        ]
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = os.path.join(tmpdir, "test.db")
+            prog_json = os.path.join(tmpdir, "sync_progress.json")
+            prog_bin = os.path.join(tmpdir, "sync_progress.bin")
+
+            conn = sqlite3.connect(db_path)
+            conn.execute("CREATE TABLE IF NOT EXISTS user_settings (user_id TEXT PRIMARY KEY, last_sync_at TEXT)")
+            conn.execute("INSERT INTO user_settings VALUES ('u1', NULL)")
+            conn.commit()
+            conn.close()
+
+            pvd_only_cfg = [{
+                "key": "KBANK_PVD",
+                "name": "KBank (PVD)",
+                "enabled": True,
+                "sender_emails": ["KA.Pvdcallcenter@kasikornasset.com"],
+                "password_patterns": ["{DD}{MM}{YYYY_BE}"],
+            }]
+
+            with patch.object(self.harvester, "PROGRESS_FILE", prog_json), \
+                 patch.object(self.harvester, "PROGRESS_BIN_FILE", prog_bin), \
+                 patch.object(self.harvester, "load_master_broker_configs", return_value=pvd_only_cfg), \
+                 patch.object(self.harvester.imaplib, "IMAP4_SSL", return_value=fake_mail):
+                res = self.harvester.sync_gmail(
+                    "u1", "user@example.com", "secret", "05", "03", "1975", "2518", "12345", db_path
+                )
+
+            self.assertTrue(res["success"])
+            self.assertEqual(res["emails_scanned"], 2)
+            fake_mail.close.assert_called()
+            fake_mail.logout.assert_called()
 
 if __name__ == "__main__":
     unittest.main()

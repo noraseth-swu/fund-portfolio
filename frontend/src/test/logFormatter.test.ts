@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { formatLiveLog } from '../lib/logFormatter';
+import { formatLiveLog, formatSyncStatusText } from '../lib/logFormatter';
 
 describe('formatLiveLog', () => {
   it('formats pending fund transaction in Thai and English', () => {
@@ -101,5 +101,53 @@ describe('formatLiveLog', () => {
     expect(thNav.badgeText).toBe('SEC NAV');
     expect(thNav.message).toContain('10.8265');
     expect(thNav.message).toContain('TMBGET8');
+  });
+
+  it('formats No messages found, KBANK_PVD, and DIME_STOCK logs in TH and EN', () => {
+    const noMsgRaw = '2026-11-15 15:40:00 [INFO] No messages found for KBANK.';
+    const noMsgTh = formatLiveLog(noMsgRaw, 'th');
+    const noMsgEn = formatLiveLog(noMsgRaw, 'en');
+    expect(noMsgTh.type).toBe('skip');
+    expect(noMsgTh.platform).toBe('KBANK');
+    expect(noMsgTh.badgeText).toBe('ไม่พบอีเมล');
+    expect(noMsgEn.badgeText).toBe('No Emails');
+    expect(noMsgEn.message).toBe('No messages found for KBANK');
+
+    const pvdProcRaw = '2026-11-15 15:40:00 [INFO] [KBANK_PVD] Processing Provident Fund (PVD) Member Statements via Latest Position Snapshot...';
+    const pvdProcEn = formatLiveLog(pvdProcRaw, 'en');
+    expect(pvdProcEn.type).toBe('pvd');
+    expect(pvdProcEn.platform).toBe('KBANK_PVD');
+    expect(pvdProcEn.badgeText).toBe('PVD Scan');
+
+    const dimeSnapRaw = '2026-11-15 15:40:00 [INFO] [DIME_STOCK] Synced 4 positions';
+    const dimeSnapTh = formatLiveLog(dimeSnapRaw, 'th');
+    const dimeSnapEn = formatLiveLog(dimeSnapRaw, 'en');
+    expect(dimeSnapTh.type).toBe('stock');
+    expect(dimeSnapTh.platform).toBe('DIME_STOCK');
+    expect(dimeSnapTh.message).toContain('4');
+    expect(dimeSnapEn.badgeText).toBe('Dime! Stock');
+    expect(dimeSnapEn.message).toContain('4 positions');
+  });
+
+  it('translates Python status_text strings cleanly via formatSyncStatusText in TH and EN', () => {
+    const cases: [string, string, string][] = [
+      ['กำลังเชื่อมต่อกับ Gmail และตรวจสอบบัญชี...', 'กำลังเชื่อมต่อกับ Gmail และตรวจสอบบัญชี...', 'Connecting to Gmail and verifying account...'],
+      ['เริ่มการสแกนอีเมล...', 'เริ่มการสแกนอีเมล...', 'Starting email scan...'],
+      ['กำลังค้นหาอีเมลของ KBANK...', 'กำลังค้นหาอีเมลของ KBANK...', 'Searching emails for KBANK...'],
+      ['ไม่พบอีเมลของ TTB', 'ไม่พบอีเมลของ TTB', 'No emails found for TTB'],
+      ['[DIME] พบ 12 อีเมล', '[DIME] พบ 12 อีเมล', '[DIME] Found 12 emails'],
+      ['[KBANK] เกิดข้อผิดพลาดในการค้นหาอีเมล', '[KBANK] เกิดข้อผิดพลาดในการค้นหาอีเมล', '[KBANK] Error searching emails'],
+      ['[KBANK_PVD] [1/3] กำลังตรวจสอบรายงาน PVD...', '[KBANK_PVD] [1/3] กำลังตรวจสอบรายงาน PVD...', '[KBANK_PVD] [1/3] Checking Provident Fund (PVD) statement...'],
+      ['[SCB] [3/10] ข้ามอีเมลที่เคยสแกนแล้ว', '[SCB] [3/10] ข้ามอีเมลที่เคยสแกนแล้ว', '[SCB] [3/10] Skipped previously scanned email'],
+      ['เกิดข้อผิดพลาด: IMAP timeout', 'เกิดข้อผิดพลาด: IMAP timeout', 'Error: IMAP timeout'],
+      ['การสแกนและนำเข้าข้อมูลเสร็จสิ้นเรียบร้อยแล้ว', 'การสแกนและนำเข้าข้อมูลเสร็จสิ้นเรียบร้อยแล้ว', 'Email scan and import completed successfully'],
+      ['การสแกนถูกยกเลิกโดยผู้ใช้งาน', 'การสแกนถูกยกเลิกโดยผู้ใช้งาน', 'Email scan was cancelled by user'],
+    ];
+
+    for (const [input, expectedTh, expectedEn] of cases) {
+      expect(formatSyncStatusText(input, 'th')).toBe(expectedTh);
+      expect(formatSyncStatusText(input, 'en')).toBe(expectedEn);
+      expect(/[\u0E00-\u0E7F]/.test(formatSyncStatusText(input, 'en'))).toBe(false);
+    }
   });
 });

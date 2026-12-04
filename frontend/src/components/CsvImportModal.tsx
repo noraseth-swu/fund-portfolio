@@ -59,9 +59,9 @@ export const CsvImportModal: React.FC<Props> = ({ isOpen, onClose, onSuccess }) 
   const downloadSampleTemplate = () => {
     const csvContent =
       'Date,Platform,Fund_Code,Type,Units,Unit_Price,Fee,Note\n' +
-      '2026-01-15,KBANK,K-USA-A(A),BUY,500.0,12.5000,0,DCA รายเดือน\n' +
-      '2026-02-15,SCB,SCBGOLD,BUY,300.0,24.0000,0,ออมทองคำ\n' +
-      '2026-03-01,DIME,TMBGQG,SELL,100.0,14.2000,0,ขายทำกำไร';
+      `2026-01-15,KBANK,K-USA-A(A),BUY,500.0,12.5000,0,${t('csvSampleNote1')}\n` +
+      `2026-02-15,SCB,SCBGOLD,BUY,300.0,24.0000,0,${t('csvSampleNote2')}\n` +
+      `2026-03-01,DIME,TMBGQG,SELL,100.0,14.2000,0,${t('csvSampleNote3')}`;
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');

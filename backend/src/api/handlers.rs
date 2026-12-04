@@ -77,9 +77,10 @@ pub async fn get_portfolio(
 
     // โหลดราคาหุ้นและอัตราแลกเปลี่ยนล่าสุดจาก stock_prices ก่อน เพื่อให้ CalculationEngine มีราคาตลาด THB ที่ถูกต้อง
     let mut price_map: HashMap<String, (Decimal, String, String)> = HashMap::new();
-    if let Ok(stock_prices_rows) = sqlx::query("SELECT ticker, price, currency, quote_date FROM stock_prices")
-        .fetch_all(&state.pool)
-        .await
+    if let Ok(stock_prices_rows) =
+        sqlx::query("SELECT ticker, price, currency, quote_date FROM stock_prices")
+            .fetch_all(&state.pool)
+            .await
     {
         for row in stock_prices_rows {
             let t: String = row.get("ticker");
@@ -95,9 +96,10 @@ pub async fn get_portfolio(
     // หากยังไม่เคยมีราคาหุ้นในตาราง stock_prices ให้ trigger sync ทันที
     if price_map.is_empty() {
         let _ = SyncService::sync_stock_prices(&state.pool).await;
-        if let Ok(fresh_rows) = sqlx::query("SELECT ticker, price, currency, quote_date FROM stock_prices")
-            .fetch_all(&state.pool)
-            .await
+        if let Ok(fresh_rows) =
+            sqlx::query("SELECT ticker, price, currency, quote_date FROM stock_prices")
+                .fetch_all(&state.pool)
+                .await
         {
             for row in fresh_rows {
                 let t: String = row.get("ticker");
@@ -120,8 +122,14 @@ pub async fn get_portfolio(
     // นำราคาหุ้นต่างประเทศที่แปลงเป็น THB แล้วใส่ลงใน nav_map เพื่อให้ CalculationEngine คำนวณมูลค่าหุ้นได้แม่นยำ
     for (ticker, (price_usd, _, qd)) in &price_map {
         let price_thb = *price_usd * usd_thb_rate;
-        nav_map.insert(ticker.clone(), (ticker.clone(), None, price_thb, Some(qd.clone())));
-        nav_map.insert(format!("{}:{}", ticker, ticker), (ticker.clone(), None, price_thb, Some(qd.clone())));
+        nav_map.insert(
+            ticker.clone(),
+            (ticker.clone(), None, price_thb, Some(qd.clone())),
+        );
+        nav_map.insert(
+            format!("{}:{}", ticker, ticker),
+            (ticker.clone(), None, price_thb, Some(qd.clone())),
+        );
     }
 
     // กรองเฉพาะรายการกองทุนรวมเพื่อส่งให้ CalculationEngine (คัดแยกหุ้น tx_stk_ ออก เพื่อป้องกันการคำนวณซ้ำซ้อน)
@@ -139,18 +147,19 @@ pub async fn get_portfolio(
             summary.market_value += pvd.market_value;
             summary.total_unrealized_pl += pvd.unrealized_pl;
 
-            let entry = summary
-                .platforms
-                .entry("KBANK_PVD".to_string())
-                .or_insert(PlatformSummary {
-                    platform: "KBANK_PVD".to_string(),
-                    total_cost: Decimal::ZERO,
-                    market_value: Decimal::ZERO,
-                    unrealized_pl: Decimal::ZERO,
-                    unrealized_pl_pct: Decimal::ZERO,
-                    realized_pl: Decimal::ZERO,
-                    allocation_pct: Decimal::ZERO,
-                });
+            let entry =
+                summary
+                    .platforms
+                    .entry("KBANK_PVD".to_string())
+                    .or_insert(PlatformSummary {
+                        platform: "KBANK_PVD".to_string(),
+                        total_cost: Decimal::ZERO,
+                        market_value: Decimal::ZERO,
+                        unrealized_pl: Decimal::ZERO,
+                        unrealized_pl_pct: Decimal::ZERO,
+                        realized_pl: Decimal::ZERO,
+                        allocation_pct: Decimal::ZERO,
+                    });
             entry.total_cost += pvd.cost;
             entry.market_value += pvd.market_value;
             entry.unrealized_pl += pvd.unrealized_pl;
@@ -233,14 +242,12 @@ pub async fn get_portfolio(
                 entry.shares += shares;
                 entry.cost_thb += total_thb + fee_thb;
                 entry.cost_usd += shares * price_usd;
-            } else if trans_type.to_uppercase() == "SELL" {
-                if entry.shares > Decimal::ZERO {
-                    let avg_thb = entry.cost_thb / entry.shares;
-                    let avg_usd = entry.cost_usd / entry.shares;
-                    entry.shares -= shares;
-                    entry.cost_thb -= avg_thb * shares;
-                    entry.cost_usd -= avg_usd * shares;
-                }
+            } else if trans_type.to_uppercase() == "SELL" && entry.shares > Decimal::ZERO {
+                let avg_thb = entry.cost_thb / entry.shares;
+                let avg_usd = entry.cost_usd / entry.shares;
+                entry.shares -= shares;
+                entry.cost_thb -= avg_thb * shares;
+                entry.cost_usd -= avg_usd * shares;
             }
             entry.last_price_usd = price_usd;
             entry.last_date = trans_date;
@@ -321,9 +328,8 @@ pub async fn get_portfolio(
 
     // คำนวณสัดส่วน % ภาพรวมใหม่
     if summary.total_cost > Decimal::ZERO {
-        summary.total_unrealized_pl_pct = ((summary.total_unrealized_pl / summary.total_cost)
-            * Decimal::from(100))
-        .round_dp(2);
+        summary.total_unrealized_pl_pct =
+            ((summary.total_unrealized_pl / summary.total_cost) * Decimal::from(100)).round_dp(2);
     }
     if summary.market_value > Decimal::ZERO {
         for plat in summary.platforms.values_mut() {
@@ -593,19 +599,17 @@ pub async fn trigger_sync(
         .await
         .unwrap_or(0);
 
-    let latest_fund_date = sqlx::query_scalar::<_, String>(
-        "SELECT MAX(nav_date) FROM fund_nav_history",
-    )
-    .fetch_optional(&state.pool)
-    .await
-    .unwrap_or(None);
+    let latest_fund_date =
+        sqlx::query_scalar::<_, String>("SELECT MAX(nav_date) FROM fund_nav_history")
+            .fetch_optional(&state.pool)
+            .await
+            .unwrap_or(None);
 
-    let latest_stock_date = sqlx::query_scalar::<_, String>(
-        "SELECT MAX(quote_date) FROM stock_prices",
-    )
-    .fetch_optional(&state.pool)
-    .await
-    .unwrap_or(None);
+    let latest_stock_date =
+        sqlx::query_scalar::<_, String>("SELECT MAX(quote_date) FROM stock_prices")
+            .fetch_optional(&state.pool)
+            .await
+            .unwrap_or(None);
 
     let latest_date = match (latest_fund_date, latest_stock_date) {
         (Some(f), Some(s)) => Some(std::cmp::max(f, s)),
@@ -777,9 +781,17 @@ Return empty array [] if no transactions found."#;
 
                     // Sanity check: prevent custodian bank (e.g. KBank as fund supervisor) from overriding SCB/TTB platform
                     let upper_fund = fund_abbr.to_uppercase();
-                    if (upper_fund.starts_with("SCB") || upper_fund.starts_with("SP500E") || upper_fund.starts_with("NDQ(")) && platform == "KBANK" {
+                    if (upper_fund.starts_with("SCB")
+                        || upper_fund.starts_with("SP500E")
+                        || upper_fund.starts_with("NDQ("))
+                        && platform == "KBANK"
+                    {
                         platform = "SCB".to_string();
-                    } else if (upper_fund.starts_with("ES-") || upper_fund.starts_with("TMB") || upper_fund.starts_with("TTB")) && platform == "KBANK" {
+                    } else if (upper_fund.starts_with("ES-")
+                        || upper_fund.starts_with("TMB")
+                        || upper_fund.starts_with("TTB"))
+                        && platform == "KBANK"
+                    {
                         platform = "TTB".to_string();
                     }
                     let trans_type = row
@@ -960,12 +972,17 @@ fn python_executable() -> &'static str {
 }
 
 fn resolve_db_path() -> String {
-    let db_url = std::env::var("DATABASE_URL").unwrap_or_else(|_| "sqlite:portfolio.db".to_string());
+    let db_url =
+        std::env::var("DATABASE_URL").unwrap_or_else(|_| "sqlite:portfolio.db".to_string());
     let trimmed = db_url
         .strip_prefix("sqlite://")
         .or_else(|| db_url.strip_prefix("sqlite:"))
         .unwrap_or(&db_url);
-    trimmed.split('?').next().unwrap_or("portfolio.db").to_string()
+    trimmed
+        .split('?')
+        .next()
+        .unwrap_or("portfolio.db")
+        .to_string()
 }
 
 pub async fn test_email_connection(
@@ -980,13 +997,23 @@ pub async fn test_email_connection(
     let gmail = payload
         .gmail_account
         .or(settings.gmail_account)
-        .ok_or_else(|| (StatusCode::BAD_REQUEST, "กรุณากรอก Gmail Account".to_string()))?;
+        .ok_or_else(|| {
+            (
+                StatusCode::BAD_REQUEST,
+                "กรุณากรอก Gmail Account".to_string(),
+            )
+        })?;
 
     let app_pwd = payload
         .gmail_app_password
         .filter(|p| p != "********" && !p.is_empty())
         .or(settings.gmail_app_password)
-        .ok_or_else(|| (StatusCode::BAD_REQUEST, "กรุณากรอก Gmail App Password".to_string()))?;
+        .ok_or_else(|| {
+            (
+                StatusCode::BAD_REQUEST,
+                "กรุณากรอก Gmail App Password".to_string(),
+            )
+        })?;
 
     let output = tokio::process::Command::new(python_executable())
         .args([
@@ -1000,7 +1027,12 @@ pub async fn test_email_connection(
         ])
         .output()
         .await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to spawn harvester: {e}")))?;
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Failed to spawn harvester: {e}"),
+            )
+        })?;
 
     let stdout_str = String::from_utf8_lossy(&output.stdout);
     if let Ok(json_res) = serde_json::from_str::<serde_json::Value>(stdout_str.trim()) {
@@ -1014,7 +1046,22 @@ pub async fn test_email_connection(
     }
 }
 
+#[allow(dead_code)]
+fn parse_proc_stat_is_alive(stat: &str) -> bool {
+    let Some(close_paren_idx) = stat.rfind(')') else {
+        return false;
+    };
+    let after_comm = stat[close_paren_idx + 1..].trim_start();
+    let Some(state_char) = after_comm.chars().next() else {
+        return false;
+    };
+    !matches!(state_char, 'Z' | 'X')
+}
+
 async fn is_pid_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
     #[cfg(windows)]
     {
         let out = tokio::process::Command::new("tasklist")
@@ -1029,15 +1076,153 @@ async fn is_pid_alive(pid: u32) -> bool {
     }
     #[cfg(not(windows))]
     {
-        let out = tokio::process::Command::new("kill")
-            .args(["-0", &pid.to_string()])
-            .output()
-            .await;
-        if let Ok(o) = out {
-            return o.status.success();
+        let stat_path = format!("/proc/{pid}/stat");
+        match tokio::fs::read_to_string(&stat_path).await {
+            Ok(stat) => parse_proc_stat_is_alive(&stat),
+            Err(_) => false,
         }
-        false
     }
+}
+
+fn extract_last_error_line(log_tail: &[String]) -> Option<String> {
+    log_tail
+        .iter()
+        .rev()
+        .find(|line| {
+            line.contains("[ERROR]")
+                || line.contains("Traceback")
+                || line.contains("DependencyError")
+        })
+        .map(|line| line.trim().to_string())
+}
+
+fn reconcile_progress_with_process_state(
+    progress_val: &mut serde_json::Value,
+    is_running: bool,
+    log_tail: &[String],
+) {
+    let Some(obj) = progress_val.as_object_mut() else {
+        return;
+    };
+
+    let file_is_running = obj
+        .get("is_running")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let file_completed = obj
+        .get("completed")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let file_cancelled = obj
+        .get("cancelled")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+
+    if is_running {
+        obj.insert("is_running".to_string(), serde_json::json!(true));
+    } else if file_is_running {
+        obj.insert("is_running".to_string(), serde_json::json!(false));
+        if !file_completed {
+            obj.insert("completed".to_string(), serde_json::json!(false));
+            if !file_cancelled {
+                obj.insert("failed".to_string(), serde_json::json!(true));
+                let has_error_msg = obj
+                    .get("error_message")
+                    .and_then(|v| v.as_str())
+                    .map(|s| !s.trim().is_empty())
+                    .unwrap_or(false);
+                if !has_error_msg && let Some(err_line) = extract_last_error_line(log_tail) {
+                    obj.insert("error_message".to_string(), serde_json::json!(err_line));
+                }
+            }
+        }
+    }
+
+    if !log_tail.is_empty() {
+        obj.insert("log_tail".to_string(), serde_json::json!(log_tail));
+    }
+}
+
+fn decode_sync_progress_with_json_fallback(
+    bin_bytes: &[u8],
+    json_fallback: Option<&serde_json::Value>,
+) -> Result<serde_json::Value, String> {
+    let s = crate::codec::BinaryEnvelopeCodec::decode_sync_progress(bin_bytes)?;
+    let mut broker: Option<String> = None;
+    let mut email_index: Option<u32> = None;
+    let mut total_emails = s.total_emails;
+
+    // Extract [BROKER] [curr/total] from status_text if present e.g. "[TTB] [12/167]"
+    if let Some(rest) = s.status_text.strip_prefix('[')
+        && let Some((b_str, after_b)) = rest.split_once(']')
+    {
+        broker = Some(b_str.trim().to_string());
+        if let Some(start_idx) = after_b.find('[')
+            && let Some(end_idx) = after_b[start_idx..].find(']')
+        {
+            let counts = &after_b[start_idx + 1..start_idx + end_idx];
+            if let Some((curr, tot)) = counts.split_once('/') {
+                if let Ok(c) = curr.trim().parse::<u32>() {
+                    email_index = Some(c);
+                }
+                if let Ok(t) = tot.trim().parse::<u32>() {
+                    total_emails = t;
+                }
+            }
+        }
+    }
+
+    let mut val = serde_json::json!({
+        "is_running": s.is_running,
+        "completed": s.completed,
+        "cancelled": s.cancelled,
+        "failed": false,
+        "emails_scanned": s.emails_scanned,
+        "total_emails": total_emails,
+        "attachments_found": s.attachments_found,
+        "new_tx_count": s.new_tx_count,
+        "skipped_tx_count": s.skipped_tx_count,
+        "transactions_inserted": s.new_tx_count,
+        "transactions_skipped": s.skipped_tx_count,
+        "status_text": s.status_text,
+        "recent_logs": s.recent_logs,
+        "codec": "binary_envelope_v1"
+    });
+    if let Some(b) = broker {
+        val["broker"] = serde_json::json!(b);
+    }
+    if let Some(idx) = email_index {
+        val["email_index"] = serde_json::json!(idx);
+    }
+
+    if let Some(json_obj) = json_fallback.and_then(|v| v.as_object())
+        && let Some(val_obj) = val.as_object_mut()
+    {
+        if !val_obj.contains_key("broker")
+            && let Some(b) = json_obj.get("broker").filter(|v| !v.is_null())
+        {
+            val_obj.insert("broker".to_string(), b.clone());
+        }
+        for key in [
+            "broker_index",
+            "total_brokers",
+            "tokens_used",
+            "error_message",
+        ] {
+            if let Some(v) = json_obj.get(key).filter(|v| !v.is_null()) {
+                val_obj.insert(key.to_string(), v.clone());
+            }
+        }
+        if !s.is_running
+            && !s.completed
+            && !s.cancelled
+            && json_obj.get("failed").and_then(|v| v.as_bool()) == Some(true)
+        {
+            val_obj.insert("failed".to_string(), serde_json::json!(true));
+        }
+    }
+
+    Ok(val)
 }
 
 /// POST /api/email/sync/start
@@ -1064,12 +1249,18 @@ pub async fn start_email_sync(
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
-    let gmail = settings
-        .gmail_account
-        .ok_or_else(|| (StatusCode::BAD_REQUEST, "ยังไม่ได้ตั้งค่า Gmail Account ใน Settings".to_string()))?;
-    let app_pwd = settings
-        .gmail_app_password
-        .ok_or_else(|| (StatusCode::BAD_REQUEST, "ยังไม่ได้ตั้งค่า Gmail App Password ใน Settings".to_string()))?;
+    let gmail = settings.gmail_account.ok_or_else(|| {
+        (
+            StatusCode::BAD_REQUEST,
+            "ยังไม่ได้ตั้งค่า Gmail Account ใน Settings".to_string(),
+        )
+    })?;
+    let app_pwd = settings.gmail_app_password.ok_or_else(|| {
+        (
+            StatusCode::BAD_REQUEST,
+            "ยังไม่ได้ตั้งค่า Gmail App Password ใน Settings".to_string(),
+        )
+    })?;
 
     let dob_day = settings.dob_day.unwrap_or_else(|| "01".to_string());
     let dob_month = settings.dob_month.unwrap_or_else(|| "01".to_string());
@@ -1081,6 +1272,7 @@ pub async fn start_email_sync(
         "is_running": true,
         "completed": false,
         "cancelled": false,
+        "failed": false,
         "user_id": auth.user_id,
         "broker": "STARTING",
         "broker_index": 0,
@@ -1095,13 +1287,24 @@ pub async fn start_email_sync(
         "transactions_skipped": 0,
         "tokens_used": { "prompt_tokens": 0, "candidates_tokens": 0, "total_tokens": 0 },
         "status_text": "กำลังเริ่มต้นระบบและเชื่อมต่อ Gmail...",
-        "started_at": chrono::Utc::now().to_rfc3339(),
+        "started_at": chrono::Utc::now().with_timezone(&chrono::FixedOffset::east_opt(7 * 3600).unwrap()).to_rfc3339(),
         "recent_logs": ["กำลังเริ่มต้นกระบวนการสแกนอีเมล..."]
     });
     let _ = tokio::fs::write("sync_progress.json", initial_progress.to_string()).await;
+    let initial_bin =
+        crate::codec::BinaryEnvelopeCodec::encode_sync_progress(&crate::codec::SyncProgressState {
+            is_running: true,
+            completed: false,
+            cancelled: false,
+            status_text: "กำลังเริ่มต้นระบบและเชื่อมต่อ Gmail...".to_string(),
+            recent_logs: vec!["กำลังเริ่มต้นกระบวนการสแกนอีเมล...".to_string()],
+            updated_at_unix_sec: chrono::Utc::now().timestamp(),
+            ..Default::default()
+        });
+    let _ = tokio::fs::write("sync_progress.bin", &initial_bin).await;
 
     let db_path = resolve_db_path();
-    let child = tokio::process::Command::new(python_executable())
+    let mut child = tokio::process::Command::new(python_executable())
         .args([
             "scripts/email_harvester.py",
             "--action",
@@ -1132,10 +1335,30 @@ pub async fn start_email_sync(
             "5",
         ])
         .spawn()
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to spawn harvester: {e}")))?;
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Failed to spawn harvester: {e}"),
+            )
+        })?;
 
     let pid = child.id().unwrap_or(0);
     *pid_guard = Some(pid);
+    drop(pid_guard);
+
+    let state_clone = Arc::clone(&state);
+    tokio::spawn(async move {
+        let exit_res = child.wait().await;
+        tracing::info!(
+            "[email_sync] Child process (PID {}) exited: {:?}",
+            pid,
+            exit_res
+        );
+        let mut guard = state_clone.email_sync_pid.lock().await;
+        if *guard == Some(pid) {
+            *guard = None;
+        }
+    });
 
     Ok(Json(serde_json::json!({
         "started": true,
@@ -1160,92 +1383,50 @@ pub async fn get_email_sync_status(
         }
     }
 
+    let json_fallback_val =
+        if let Ok(content) = tokio::fs::read_to_string("sync_progress.json").await {
+            serde_json::from_str::<serde_json::Value>(&content).ok()
+        } else {
+            None
+        };
+
     // Dual-Mode Reading: Prioritize fast Binary Envelope (sync_progress.bin), fallback to sync_progress.json
     let mut progress_val = if let Ok(bin_bytes) = tokio::fs::read("sync_progress.bin").await {
-        match crate::codec::BinaryEnvelopeCodec::decode_sync_progress(&bin_bytes) {
-            Ok(s) => {
-                let mut broker: Option<String> = None;
-                let mut email_index: Option<u32> = None;
-                let mut total_emails = s.total_emails;
-
-                // Extract [BROKER] [curr/total] from status_text if present e.g. "[TTB] [12/167]"
-                if let Some(rest) = s.status_text.strip_prefix('[') {
-                    if let Some((b_str, after_b)) = rest.split_once(']') {
-                        broker = Some(b_str.trim().to_string());
-                        if let Some(start_idx) = after_b.find('[') {
-                            if let Some(end_idx) = after_b[start_idx..].find(']') {
-                                let counts = &after_b[start_idx + 1..start_idx + end_idx];
-                                if let Some((curr, tot)) = counts.split_once('/') {
-                                    if let Ok(c) = curr.trim().parse::<u32>() {
-                                        email_index = Some(c);
-                                    }
-                                    if let Ok(t) = tot.trim().parse::<u32>() {
-                                        total_emails = t;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                let mut val = serde_json::json!({
-                    "is_running": s.is_running,
-                    "completed": s.completed,
-                    "cancelled": s.cancelled,
-                    "emails_scanned": s.emails_scanned,
-                    "total_emails": total_emails,
-                    "attachments_found": s.attachments_found,
-                    "new_tx_count": s.new_tx_count,
-                    "skipped_tx_count": s.skipped_tx_count,
-                    "status_text": s.status_text,
-                    "recent_logs": s.recent_logs,
-                    "codec": "binary_envelope_v1"
-                });
-                if let Some(b) = broker {
-                    val["broker"] = serde_json::json!(b);
-                }
-                if let Some(idx) = email_index {
-                    val["email_index"] = serde_json::json!(idx);
-                }
-                val
-            }
+        match decode_sync_progress_with_json_fallback(&bin_bytes, json_fallback_val.as_ref()) {
+            Ok(val) => val,
             Err(e) => {
-                tracing::warn!("[BinaryEnvelope] Failed to decode sync_progress.bin ({e}), trying JSON");
-                if let Ok(content) = tokio::fs::read_to_string("sync_progress.json").await {
-                    serde_json::from_str::<serde_json::Value>(&content).unwrap_or(serde_json::json!({}))
-                } else {
-                    serde_json::json!({})
-                }
+                tracing::warn!(
+                    "[BinaryEnvelope] Failed to decode sync_progress.bin ({e}), trying JSON"
+                );
+                json_fallback_val.unwrap_or_else(|| serde_json::json!({}))
             }
         }
-    } else if let Ok(content) = tokio::fs::read_to_string("sync_progress.json").await {
-        serde_json::from_str::<serde_json::Value>(&content).unwrap_or(serde_json::json!({}))
+    } else if let Some(json_val) = json_fallback_val {
+        json_val
     } else {
         serde_json::json!({
             "is_running": false,
             "completed": false,
+            "failed": false,
             "status_text": "ยังไม่มีการสแกน"
         })
     };
 
-    if let Some(obj) = progress_val.as_object_mut() {
-        if !is_running && obj.get("is_running").and_then(|v| v.as_bool()).unwrap_or(false) {
-            obj.insert("is_running".to_string(), serde_json::json!(false));
-            if !obj.contains_key("completed") || !obj.get("completed").and_then(|v| v.as_bool()).unwrap_or(false) {
-                obj.insert("completed".to_string(), serde_json::json!(true));
-            }
-        } else if is_running {
-            obj.insert("is_running".to_string(), serde_json::json!(true));
-        }
-
+    let tail_lines: Vec<String> =
         if let Ok(log_content) = tokio::fs::read_to_string("email_sync.log").await {
             let lines: Vec<&str> = log_content.lines().collect();
-            let tail_lines: Vec<String> = lines.into_iter().rev().take(15).rev().map(|s| s.to_string()).collect();
-            if !tail_lines.is_empty() {
-                obj.insert("log_tail".to_string(), serde_json::json!(tail_lines));
-            }
-        }
-    }
+            lines
+                .into_iter()
+                .rev()
+                .take(15)
+                .rev()
+                .map(|s| s.to_string())
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+    reconcile_progress_with_process_state(&mut progress_val, is_running, &tail_lines);
 
     Ok(Json(progress_val))
 }
@@ -1277,22 +1458,77 @@ pub async fn cancel_email_sync(
         *pid_guard = None;
     }
 
-    let mut progress_val = if let Ok(content) = tokio::fs::read_to_string("sync_progress.json").await {
-        serde_json::from_str::<serde_json::Value>(&content).unwrap_or(serde_json::json!({}))
-    } else {
-        serde_json::json!({})
-    };
+    let cancelled_status_text = "การสแกนถูกยกเลิกโดยผู้ใช้งาน";
+    let cancelled_log_line = "🛑 การสแกนอีเมลถูกยกเลิกโดยผู้ใช้";
+
+    let mut progress_val =
+        if let Ok(content) = tokio::fs::read_to_string("sync_progress.json").await {
+            serde_json::from_str::<serde_json::Value>(&content).unwrap_or(serde_json::json!({}))
+        } else {
+            serde_json::json!({})
+        };
 
     if let Some(obj) = progress_val.as_object_mut() {
         obj.insert("is_running".to_string(), serde_json::json!(false));
         obj.insert("completed".to_string(), serde_json::json!(false));
         obj.insert("cancelled".to_string(), serde_json::json!(true));
-        obj.insert("status_text".to_string(), serde_json::json!("การสแกนถูกยกเลิกโดยผู้ใช้งาน"));
+        obj.insert("failed".to_string(), serde_json::json!(false));
+        obj.insert(
+            "status_text".to_string(),
+            serde_json::json!(cancelled_status_text),
+        );
         if let Some(logs) = obj.get_mut("recent_logs").and_then(|v| v.as_array_mut()) {
-            logs.push(serde_json::json!("🛑 การสแกนอีเมลถูกยกเลิกโดยผู้ใช้"));
+            logs.push(serde_json::json!(cancelled_log_line));
+        } else {
+            obj.insert(
+                "recent_logs".to_string(),
+                serde_json::json!([cancelled_log_line]),
+            );
         }
     }
     let _ = tokio::fs::write("sync_progress.json", progress_val.to_string()).await;
+
+    let mut bin_state = if let Ok(bin_bytes) = tokio::fs::read("sync_progress.bin").await {
+        crate::codec::BinaryEnvelopeCodec::decode_sync_progress(&bin_bytes).unwrap_or_default()
+    } else {
+        crate::codec::SyncProgressState {
+            emails_scanned: progress_val
+                .get("emails_scanned")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0) as u32,
+            total_emails: progress_val
+                .get("total_emails")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0) as u32,
+            attachments_found: progress_val
+                .get("attachments_found")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0) as u32,
+            new_tx_count: progress_val
+                .get("transactions_inserted")
+                .or_else(|| progress_val.get("new_tx_count"))
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0) as u32,
+            skipped_tx_count: progress_val
+                .get("transactions_skipped")
+                .or_else(|| progress_val.get("skipped_tx_count"))
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0) as u32,
+            ..Default::default()
+        }
+    };
+    bin_state.is_running = false;
+    bin_state.completed = false;
+    bin_state.cancelled = true;
+    bin_state.updated_at_unix_sec = chrono::Utc::now().timestamp();
+    bin_state.status_text = cancelled_status_text.to_string();
+    bin_state.recent_logs.push(cancelled_log_line.to_string());
+    if bin_state.recent_logs.len() > 25 {
+        let start = bin_state.recent_logs.len() - 25;
+        bin_state.recent_logs = bin_state.recent_logs.split_off(start);
+    }
+    let bin_bytes = crate::codec::BinaryEnvelopeCodec::encode_sync_progress(&bin_state);
+    let _ = tokio::fs::write("sync_progress.bin", &bin_bytes).await;
 
     Ok(Json(serde_json::json!({
         "cancelled": true,
@@ -1423,12 +1659,18 @@ pub async fn sync_email_statements(
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
-    let gmail = settings
-        .gmail_account
-        .ok_or_else(|| (StatusCode::BAD_REQUEST, "ยังไม่ได้ตั้งค่า Gmail Account ใน Settings".to_string()))?;
-    let app_pwd = settings
-        .gmail_app_password
-        .ok_or_else(|| (StatusCode::BAD_REQUEST, "ยังไม่ได้ตั้งค่า Gmail App Password ใน Settings".to_string()))?;
+    let gmail = settings.gmail_account.ok_or_else(|| {
+        (
+            StatusCode::BAD_REQUEST,
+            "ยังไม่ได้ตั้งค่า Gmail Account ใน Settings".to_string(),
+        )
+    })?;
+    let app_pwd = settings.gmail_app_password.ok_or_else(|| {
+        (
+            StatusCode::BAD_REQUEST,
+            "ยังไม่ได้ตั้งค่า Gmail App Password ใน Settings".to_string(),
+        )
+    })?;
 
     let dob_day = settings.dob_day.unwrap_or_else(|| "01".to_string());
     let dob_month = settings.dob_month.unwrap_or_else(|| "01".to_string());
@@ -1469,7 +1711,12 @@ pub async fn sync_email_statements(
         ])
         .output()
         .await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to spawn harvester: {e}")))?;
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Failed to spawn harvester: {e}"),
+            )
+        })?;
 
     let stdout_str = String::from_utf8_lossy(&output.stdout);
     if let Ok(json_res) = serde_json::from_str::<serde_json::Value>(stdout_str.trim()) {
@@ -1500,10 +1747,10 @@ pub async fn get_nav_by_date(
     State(state): State<Arc<AppState>>,
 ) -> Result<impl IntoResponse, (StatusCode, String)> {
     let mut result = Repository::get_nav_by_date(
-        &state.pool, 
-        &params.proj_id, 
-        &params.date, 
-        params.fund_abbr.as_deref()
+        &state.pool,
+        &params.proj_id,
+        &params.date,
+        params.fund_abbr.as_deref(),
     )
     .await
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
@@ -1534,19 +1781,21 @@ pub async fn get_nav_by_date(
         };
 
         let mut sec_client = crate::sec::SecClient::new(state.api_key.clone());
-        if let Ok(nav_items) = sec_client.get_fund_nav_history(&sec_proj_id).await {
-            if !nav_items.is_empty() {
-                let _ = Repository::upsert_nav_history(&state.pool, &sec_proj_id, &nav_items).await;
-                if sec_proj_id != trimmed {
-                    let _ = Repository::upsert_nav_history(&state.pool, trimmed, &nav_items).await;
-                }
-                result = Repository::get_nav_by_date(
-                    &state.pool, 
-                    &params.proj_id, 
-                    &params.date, 
-                    params.fund_abbr.as_deref()
-                ).await.unwrap_or(None);
+        if let Ok(nav_items) = sec_client.get_fund_nav_history(&sec_proj_id).await
+            && !nav_items.is_empty()
+        {
+            let _ = Repository::upsert_nav_history(&state.pool, &sec_proj_id, &nav_items).await;
+            if sec_proj_id != trimmed {
+                let _ = Repository::upsert_nav_history(&state.pool, trimmed, &nav_items).await;
             }
+            result = Repository::get_nav_by_date(
+                &state.pool,
+                &params.proj_id,
+                &params.date,
+                params.fund_abbr.as_deref(),
+            )
+            .await
+            .unwrap_or(None);
         }
     }
 
@@ -1554,7 +1803,10 @@ pub async fn get_nav_by_date(
         Some(res) => Ok(Json(res)),
         None => Err((
             StatusCode::NOT_FOUND,
-            format!("No NAV found for {} on or before {}", params.proj_id, params.date),
+            format!(
+                "No NAV found for {} on or before {}",
+                params.proj_id, params.date
+            ),
         )),
     }
 }
@@ -1606,20 +1858,22 @@ pub async fn get_nav_dates_for_month(
         };
 
         let mut sec_client = crate::sec::SecClient::new(state.api_key.clone());
-        if let Ok(nav_items) = sec_client.get_fund_nav_history(&sec_proj_id).await {
-            if !nav_items.is_empty() {
-                let _ = Repository::upsert_nav_history(&state.pool, &sec_proj_id, &nav_items).await;
-                if sec_proj_id != trimmed {
-                    let _ = Repository::upsert_nav_history(&state.pool, trimmed, &nav_items).await;
-                }
-                if let Ok(fresh) = Repository::get_nav_dates_for_month(
-                    &state.pool,
-                    &sec_proj_id,
-                    &params.month,
-                    params.fund_abbr.as_deref(),
-                ).await {
-                    result = fresh;
-                }
+        if let Ok(nav_items) = sec_client.get_fund_nav_history(&sec_proj_id).await
+            && !nav_items.is_empty()
+        {
+            let _ = Repository::upsert_nav_history(&state.pool, &sec_proj_id, &nav_items).await;
+            if sec_proj_id != trimmed {
+                let _ = Repository::upsert_nav_history(&state.pool, trimmed, &nav_items).await;
+            }
+            if let Ok(fresh) = Repository::get_nav_dates_for_month(
+                &state.pool,
+                &sec_proj_id,
+                &params.month,
+                params.fund_abbr.as_deref(),
+            )
+            .await
+            {
+                result = fresh;
             }
         }
     }
@@ -1642,9 +1896,10 @@ pub async fn get_pending_transactions(
     Query(query): Query<PendingQuery>,
     State(state): State<Arc<AppState>>,
 ) -> Result<impl IntoResponse, (StatusCode, String)> {
-    let list = Repository::get_pending_transactions(&state.pool, &auth.user_id, query.status.as_deref())
-        .await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let list =
+        Repository::get_pending_transactions(&state.pool, &auth.user_id, query.status.as_deref())
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
     Ok(Json(list))
 }
@@ -1659,7 +1914,10 @@ pub async fn create_pending_transaction(
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
-    Ok((StatusCode::CREATED, Json(serde_json::json!({ "id": id, "status": "created" }))))
+    Ok((
+        StatusCode::CREATED,
+        Json(serde_json::json!({ "id": id, "status": "created" })),
+    ))
 }
 
 /// POST /api/transactions/pending/batch (เพิ่มรายการ Pending เป็นชุดจาก Universal Importer หรือ Batch Entry)
@@ -1672,7 +1930,10 @@ pub async fn create_pending_transactions_batch(
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
-    Ok((StatusCode::CREATED, Json(serde_json::json!({ "inserted_count": count, "status": "staged" }))))
+    Ok((
+        StatusCode::CREATED,
+        Json(serde_json::json!({ "inserted_count": count, "status": "staged" })),
+    ))
 }
 
 /// PATCH /api/transactions/pending/:id
@@ -1689,7 +1950,10 @@ pub async fn update_pending_transaction(
     if updated {
         Ok(Json(serde_json::json!({ "status": "updated", "id": id })))
     } else {
-        Err((StatusCode::NOT_FOUND, "Pending transaction not found".to_string()))
+        Err((
+            StatusCode::NOT_FOUND,
+            "Pending transaction not found".to_string(),
+        ))
     }
 }
 
@@ -1706,7 +1970,10 @@ pub async fn delete_pending_transaction(
     if deleted {
         Ok(Json(serde_json::json!({ "status": "deleted", "id": id })))
     } else {
-        Err((StatusCode::NOT_FOUND, "Pending transaction not found".to_string()))
+        Err((
+            StatusCode::NOT_FOUND,
+            "Pending transaction not found".to_string(),
+        ))
     }
 }
 
@@ -1728,7 +1995,9 @@ pub async fn commit_pending_transactions(
         0
     };
 
-    Ok(Json(serde_json::json!({ "status": "committed", "count": committed })))
+    Ok(Json(
+        serde_json::json!({ "status": "committed", "count": committed }),
+    ))
 }
 
 #[derive(Debug, Deserialize)]
@@ -1746,7 +2015,9 @@ pub async fn batch_delete_pending(
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
-    Ok(Json(serde_json::json!({ "status": "deleted", "count": deleted })))
+    Ok(Json(
+        serde_json::json!({ "status": "deleted", "count": deleted }),
+    ))
 }
 
 /// GET /api/debug/sentry-test
@@ -1770,9 +2041,7 @@ pub async fn sentry_test_trigger() -> impl IntoResponse {
 }
 
 /// GET /api/cron/status (ตรวจสอบสถานะ Daily NAV Scheduler Daemon - Slice 33)
-pub async fn get_cron_status(
-    State(state): State<Arc<AppState>>,
-) -> impl IntoResponse {
+pub async fn get_cron_status(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     let enabled = std::env::var("DAILY_NAV_SYNC_ENABLED")
         .unwrap_or_else(|_| "true".into())
         .parse::<bool>()
@@ -1789,9 +2058,12 @@ pub async fn get_cron_status(
         .unwrap_or(30);
 
     let now_ict = crate::cron::DailyNavScheduler::now_ict();
-    let last_run = Repository::get_last_scheduled_sync_log(&state.pool, crate::cron::DailyNavScheduler::JOB_NAME)
-        .await
-        .unwrap_or(None);
+    let last_run = Repository::get_last_scheduled_sync_log(
+        &state.pool,
+        crate::cron::DailyNavScheduler::JOB_NAME,
+    )
+    .await
+    .unwrap_or(None);
 
     Json(serde_json::json!({
         "enabled": enabled,
@@ -1803,11 +2075,12 @@ pub async fn get_cron_status(
 }
 
 /// GET /api/nav/backfill/status (ตรวจสอบความคืบหน้าการดึงประวัติราคา NAV ย้อนหลัง - Slice 30)
-pub async fn get_nav_backfill_status(
-    State(state): State<Arc<AppState>>,
-) -> impl IntoResponse {
+pub async fn get_nav_backfill_status(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     match crate::sync::BackfillService::get_status(&state.pool).await {
-        Ok(status) => (StatusCode::OK, Json(serde_json::to_value(status).unwrap_or_default())),
+        Ok(status) => (
+            StatusCode::OK,
+            Json(serde_json::to_value(status).unwrap_or_default()),
+        ),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "error": e.to_string() })),
@@ -1831,4 +2104,121 @@ pub async fn pause_nav_backfill() -> impl IntoResponse {
         "status": "ok",
         "message": "Historical NAV backfill service paused"
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::codec::{BinaryEnvelopeCodec, SyncProgressState};
+
+    #[tokio::test]
+    async fn test_is_pid_alive_returns_false_for_bogus_high_pid_and_zero() {
+        assert!(!is_pid_alive(0).await);
+        assert!(!is_pid_alive(999_999_999).await);
+    }
+
+    #[test]
+    fn test_parse_proc_stat_is_alive_handles_states_and_parens() {
+        assert!(parse_proc_stat_is_alive(
+            "1234 (python3) S 1 1234 1234 0 -1"
+        ));
+        assert!(parse_proc_stat_is_alive("1234 (python (sync)) R 1 1234"));
+        assert!(!parse_proc_stat_is_alive("1234 (python3) Z 1 1234"));
+        assert!(!parse_proc_stat_is_alive("1234 (python3) X 1 1234"));
+        assert!(!parse_proc_stat_is_alive("malformed"));
+    }
+
+    #[test]
+    fn test_reconcile_progress_never_completes_dead_unfinished_process() {
+        let mut val = serde_json::json!({
+            "is_running": true,
+            "completed": false,
+            "cancelled": false,
+            "status_text": "[KBANK_PVD] กำลังประมวลผล..."
+        });
+        let log_tail = vec![
+            "2026-12-04 12:00:00 [INFO] Starting".to_string(),
+            "Traceback (most recent call last):".to_string(),
+            "pypdf.errors.DependencyError: cryptography>=3.1 is required for AES algorithm"
+                .to_string(),
+        ];
+
+        reconcile_progress_with_process_state(&mut val, false, &log_tail);
+
+        assert_eq!(val["is_running"], serde_json::json!(false));
+        assert_eq!(val["completed"], serde_json::json!(false));
+        assert_eq!(val["failed"], serde_json::json!(true));
+        assert_eq!(
+            val["error_message"],
+            serde_json::json!(
+                "pypdf.errors.DependencyError: cryptography>=3.1 is required for AES algorithm"
+            )
+        );
+        assert_eq!(val["log_tail"], serde_json::json!(log_tail));
+    }
+
+    #[test]
+    fn test_reconcile_progress_preserves_cancelled_state() {
+        let mut val = serde_json::json!({
+            "is_running": true,
+            "completed": false,
+            "cancelled": true
+        });
+        let log_tail = vec!["2026-12-04 12:00:01 [ERROR] Killed by user".to_string()];
+
+        reconcile_progress_with_process_state(&mut val, false, &log_tail);
+
+        assert_eq!(val["is_running"], serde_json::json!(false));
+        assert_eq!(val["completed"], serde_json::json!(false));
+        assert_eq!(val["cancelled"], serde_json::json!(true));
+        assert!(val.get("failed").is_none());
+    }
+
+    #[test]
+    fn test_binary_envelope_field_parity_and_json_metadata_merge() {
+        let state = SyncProgressState {
+            is_running: true,
+            completed: false,
+            cancelled: false,
+            emails_scanned: 42,
+            total_emails: 100,
+            attachments_found: 18,
+            new_tx_count: 11,
+            skipped_tx_count: 5,
+            updated_at_unix_sec: 1_764_850_000,
+            status_text: "กำลังประมวลผลรายการ...".to_string(),
+            recent_logs: vec!["[12:00:00] ok".to_string()],
+        };
+        let bin_bytes = BinaryEnvelopeCodec::encode_sync_progress(&state);
+
+        let json_fallback = serde_json::json!({
+            "broker": "KBANK_PVD",
+            "broker_index": 5,
+            "total_brokers": 5,
+            "transactions_inserted": 0,
+            "transactions_skipped": 0,
+            "tokens_used": {
+                "prompt_tokens": 120,
+                "candidates_tokens": 30,
+                "total_tokens": 150
+            },
+            "error_message": "partial warning"
+        });
+
+        let decoded = decode_sync_progress_with_json_fallback(&bin_bytes, Some(&json_fallback))
+            .expect("binary decode should succeed");
+
+        assert_eq!(decoded["transactions_inserted"], 11);
+        assert_eq!(decoded["transactions_skipped"], 5);
+        assert_eq!(decoded["new_tx_count"], 11);
+        assert_eq!(decoded["skipped_tx_count"], 5);
+        assert_eq!(decoded["emails_scanned"], 42);
+        assert_eq!(decoded["attachments_found"], 18);
+        assert_eq!(decoded["failed"], false);
+        assert_eq!(decoded["broker"], "KBANK_PVD");
+        assert_eq!(decoded["broker_index"], 5);
+        assert_eq!(decoded["total_brokers"], 5);
+        assert_eq!(decoded["tokens_used"]["total_tokens"], 150);
+        assert_eq!(decoded["error_message"], "partial warning");
+    }
 }

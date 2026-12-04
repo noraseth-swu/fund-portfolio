@@ -54,7 +54,7 @@ export function formatLiveLog(rawLog: string, locale: 'th' | 'en' = 'th'): Forma
       badgeClass: 'bg-emerald-100 text-emerald-800 border border-emerald-300 dark:bg-emerald-950 dark:text-emerald-300 dark:border-emerald-500/80 font-bold',
       message: isTh
         ? `บันทึกรายการกองทุน ${fund} ยอด ฿${formattedAmt} (วันที่ ${date})`
-        : `Imported fund ${fund} amount ฿${formattedAmt} (Date: ${date})`,
+        : `Imported fund ${fund} amount THB ${formattedAmt} (Date: ${date})`,
     };
   }
 
@@ -92,6 +92,23 @@ export function formatLiveLog(rawLog: string, locale: 'th' | 'en' = 'th'): Forma
     };
   }
 
+  // A4. Gmail Login Success
+  const loginMatch = rawLog.match(/เข้าสู่ระบบ Gmail\s*\(([^)]+)\)\s*สำเร็จ/i);
+  if (loginMatch) {
+    const [, emailAddr] = loginMatch;
+    return {
+      raw: rawLog,
+      timestamp,
+      type: 'info',
+      platform: platform || 'SYNC',
+      badgeText: isTh ? 'เชื่อมต่อแล้ว' : 'Connected',
+      badgeClass: 'bg-emerald-100 text-emerald-800 border border-emerald-300 dark:bg-emerald-950 dark:text-emerald-300 dark:border-emerald-500/80 font-bold',
+      message: isTh
+        ? `เข้าสู่ระบบ Gmail (${emailAddr}) สำเร็จ`
+        : `Signed in to Gmail (${emailAddr}) successfully`,
+    };
+  }
+
   // B. Stock Transaction Inserted
   // e.g. "[+] [STOCK] Inserted 2025-12-17 NVDA (0.1798 shares @ $176.12, 992.97 THB) into stock_transactions from Dime_offshore_...pdf"
   const stockMatch = rawLog.match(/\[\+\]\s+\[STOCK\]\s+Inserted\s+(\d{4}-\d{2}-\d{2})\s+([A-Z0-9]+)\s+\(([\d.]+)\s+shares\s+@\s+\$([\d.]+),\s+([\d.]+)\s+THB\)/i);
@@ -107,11 +124,11 @@ export function formatLiveLog(rawLog: string, locale: 'th' | 'en' = 'th'): Forma
       badgeClass: 'bg-cyan-100 text-cyan-800 border border-cyan-300 dark:bg-cyan-950 dark:text-cyan-300 dark:border-cyan-500/80 font-bold',
       message: isTh
         ? `บันทึกหุ้น ${ticker} จำนวน ${shares} หุ้น @ $${priceUsd} (ยอด ฿${formattedThb}, วันที่ ${date})`
-        : `Imported stock ${ticker} (${shares} shares @ $${priceUsd}, ฿${formattedThb}, Date: ${date})`,
+        : `Imported stock ${ticker} (${shares} shares @ $${priceUsd}, THB ${formattedThb}, Date: ${date})`,
     };
   }
 
-  // C. PVD Positions Synced
+  // C. PVD Positions Synced & KBANK_PVD Snapshots
   // e.g. "[KBANK_PVD] [✓] Synced latest PVD positions (As of 2026-09-30): 3 policies, Total Value: 407250.92 THB"
   const pvdMatch = rawLog.match(/Synced latest PVD positions.*?As of (\d{4}-\d{2}-\d{2})\)?:\s+(\d+)\s+policies.*?Total Value:\s+([\d.]+)\s+THB/i);
   if (pvdMatch) {
@@ -121,13 +138,62 @@ export function formatLiveLog(rawLog: string, locale: 'th' | 'en' = 'th'): Forma
       raw: rawLog,
       timestamp,
       type: 'pvd',
-      platform: 'KBANK (PVD)',
+      platform: 'KBANK_PVD',
       badgeText: isTh ? 'ซิงค์ PVD สำเร็จ' : 'PVD Synced',
       badgeClass: 'bg-teal-100 text-teal-800 border border-teal-300 dark:bg-teal-950 dark:text-teal-300 dark:border-teal-500/80 font-bold',
       message: isTh
         ? `ซิงค์ข้อมูลกองทุนสำรองเลี้ยงชีพ PVD (${count} นโยบาย, มูลค่ารวม ฿${formattedVal}, ณ วันที่ ${asOfDate})`
-        : `Synced Provident Fund snapshot (${count} policies, total ฿${formattedVal}, as of ${asOfDate})`,
+        : `Synced Provident Fund snapshot (${count} policies, total THB ${formattedVal}, as of ${asOfDate})`,
     };
+  }
+
+  // C2. [KBANK_PVD] Processing / No active policies (non-error)
+  if (platform === 'KBANK_PVD' && !rawLog.includes('[ERROR]') && !rawLog.includes('[✗]') && !rawLog.includes('Failed to')) {
+    if (rawLog.includes('No active PVD policies')) {
+      return {
+        raw: rawLog,
+        timestamp,
+        type: 'pvd',
+        platform: 'KBANK_PVD',
+        badgeText: 'PVD',
+        badgeClass: 'bg-teal-100 text-teal-800 border border-teal-300 dark:bg-teal-950 dark:text-teal-300 dark:border-teal-500/80 font-bold',
+        message: isTh
+          ? 'ไม่พบข้อมูลนโยบายกองทุนสำรองเลี้ยงชีพ (PVD) ในเอกสารรอบนี้'
+          : 'No active Provident Fund (PVD) policies extracted',
+      };
+    }
+    if (rawLog.includes('Processing Provident Fund') || rawLog.includes('Latest Position Snapshot')) {
+      return {
+        raw: rawLog,
+        timestamp,
+        type: 'pvd',
+        platform: 'KBANK_PVD',
+        badgeText: isTh ? 'สแกน PVD' : 'PVD Scan',
+        badgeClass: 'bg-teal-100 text-teal-800 border border-teal-300 dark:bg-teal-950 dark:text-teal-300 dark:border-teal-500/80 font-bold',
+        message: isTh
+          ? 'กำลังประมวลผลใบแจ้งยอดกองทุนสำรองเลี้ยงชีพ (PVD)...'
+          : 'Processing Provident Fund (PVD) statements...',
+      };
+    }
+  }
+
+  // C3. [DIME_STOCK] Snapshots (non-error)
+  if (platform === 'DIME_STOCK' && !rawLog.includes('[ERROR]') && !rawLog.includes('[✗]') && !rawLog.includes('Failed to')) {
+    const dimeSnapshotMatch = rawLog.match(/(?:Synced|Snapshot).*?(\d+)\s+(?:positions?|stocks?|holdings?)/i);
+    if (dimeSnapshotMatch) {
+      const count = dimeSnapshotMatch[1];
+      return {
+        raw: rawLog,
+        timestamp,
+        type: 'stock',
+        platform: 'DIME_STOCK',
+        badgeText: isTh ? 'ซิงค์หุ้น Dime!' : 'Dime! Stock',
+        badgeClass: 'bg-cyan-100 text-cyan-800 border border-cyan-300 dark:bg-cyan-950 dark:text-cyan-300 dark:border-cyan-500/80 font-bold',
+        message: isTh
+          ? `ซิงค์ข้อมูลพอร์ตหุ้นต่างประเทศ Dime! (${count} รายการ)`
+          : `Synced Dime! offshore stock snapshot (${count} positions)`,
+      };
+    }
   }
 
   // D. Regex Fast-Path parsed
@@ -187,7 +253,10 @@ export function formatLiveLog(rawLog: string, locale: 'th' | 'en' = 'th'): Forma
   const scanMatch = rawLog.match(/\[(\d+)\/(\d+)\]\s+(?:Processing new email:\s+'([^']+)'|([^.\n]+))/i);
   if (scanMatch) {
     const [, current, total, subject1, subject2] = scanMatch;
-    const subj = subject1 || subject2 || '';
+    let subj = subject1 || subject2 || '';
+    if (!isTh && subj.includes('กำลังตรวจสอบรายงานกองทุนสำรองเลี้ยงชีพ')) {
+      subj = 'Checking Provident Fund (PVD) statement';
+    }
     return {
       raw: rawLog,
       timestamp,
@@ -220,7 +289,7 @@ export function formatLiveLog(rawLog: string, locale: 'th' | 'en' = 'th'): Forma
   }
 
   // I. Found N emails for broker
-  const foundMatch = rawLog.match(/(?:Found\s+(\d+)\s+emails for\s+(\w+)|พบ\s+(\d+)\s+อีเมล)/i);
+  const foundMatch = rawLog.match(/(?:Found\s+(\d+)\s+emails for\s+([A-Z0-9_]+)|พบ\s+(\d+)\s+อีเมล)/i);
   if (foundMatch) {
     const count = foundMatch[1] || foundMatch[3];
     const broker = foundMatch[2] || platform || '';
@@ -234,6 +303,23 @@ export function formatLiveLog(rawLog: string, locale: 'th' | 'en' = 'th'): Forma
       message: isTh
         ? `พบ ${count} อีเมลของ ${broker || 'สถาบัน'} กำลังเริ่มตรวจสอบรายการ...`
         : `Found ${count} emails for ${broker || ''}. Scanning transactions...`,
+    };
+  }
+
+  // I2. No messages found for broker
+  const noMsgMatch = rawLog.match(/(?:No messages found for\s+([A-Z0-9_]+)\.?|ไม่พบอีเมลใหม่ในกล่องข้อความ|ไม่พบอีเมลของ\s+([A-Z0-9_]+))/i);
+  if (noMsgMatch) {
+    const broker = (noMsgMatch[1] || noMsgMatch[2] || platform || '').toUpperCase();
+    return {
+      raw: rawLog,
+      timestamp,
+      type: 'skip',
+      platform: broker || platform,
+      badgeText: isTh ? 'ไม่พบอีเมล' : 'No Emails',
+      badgeClass: 'bg-slate-200 text-slate-800 border border-slate-300 dark:bg-slate-900 dark:text-slate-300 dark:border-slate-700 font-medium',
+      message: isTh
+        ? `ไม่พบอีเมลใหม่สำหรับ ${broker || 'สถาบันนี้'}`
+        : `No messages found for ${broker || 'this broker'}`,
     };
   }
 
@@ -270,6 +356,10 @@ export function formatLiveLog(rawLog: string, locale: 'th' | 'en' = 'th'): Forma
 
   // L. Error or Failure
   if (rawLog.includes('[ERROR]') || rawLog.includes('[✗]') || rawLog.includes('Failed to')) {
+    let errMsg = rawLog.replace(/.*?\[ERROR\]\s*/i, '').replace(/.*?\[✗\]\s*/i, '');
+    if (!isTh) {
+      errMsg = errMsg.replace(/ค้นหาอีเมลไม่สำเร็จ:/g, 'Failed to search emails:');
+    }
     return {
       raw: rawLog,
       timestamp,
@@ -277,12 +367,27 @@ export function formatLiveLog(rawLog: string, locale: 'th' | 'en' = 'th'): Forma
       platform,
       badgeText: isTh ? 'ข้อผิดพลาด' : 'Error',
       badgeClass: 'bg-rose-100 text-rose-800 border border-rose-300 dark:bg-rose-950 dark:text-rose-300 dark:border-rose-500/80 font-bold',
-      message: rawLog.replace(/.*?\[ERROR\]\s*/i, '').replace(/.*?\[✗\]\s*/i, ''),
+      message: errMsg,
+    };
+  }
+
+  // L2. Cancelled by user
+  if (rawLog.includes('ถูกยกเลิกโดยผู้ใช้') || rawLog.includes('cancelled by user')) {
+    return {
+      raw: rawLog,
+      timestamp,
+      type: 'warning',
+      platform: platform || 'SYNC',
+      badgeText: isTh ? 'ถูกยกเลิก' : 'Cancelled',
+      badgeClass: 'bg-amber-100 text-amber-800 border border-amber-300 dark:bg-amber-900/90 dark:text-amber-200 dark:border-amber-400 font-bold',
+      message: isTh
+        ? 'การสแกนอีเมลถูกยกเลิกโดยผู้ใช้งาน'
+        : 'Email scan was cancelled by user',
     };
   }
 
   // M. Completion Notice
-  if (rawLog.includes('COMPLETED') || rawLog.includes('เสร็จสิ้น') || rawLog.includes('🎉')) {
+  if (rawLog.includes('COMPLETED') || rawLog.includes('เสร็จสิ้น') || rawLog.includes('สำเร็จ!') || rawLog.includes('🎉')) {
     return {
       raw: rawLog,
       timestamp,
@@ -307,4 +412,102 @@ export function formatLiveLog(rawLog: string, locale: 'th' | 'en' = 'th'): Forma
     badgeClass: 'bg-slate-200 text-slate-800 border border-slate-300 dark:bg-slate-900 dark:text-slate-200 dark:border-slate-700 font-semibold',
     message: cleanMessage,
   };
+}
+
+/**
+ * Translates backend status_text strings (from Python email_harvester.py or Rust handlers)
+ * cleanly into Thai or English.
+ */
+export function formatSyncStatusText(statusText: string | undefined, locale: 'th' | 'en' = 'th'): string {
+  const isTh = locale === 'th';
+  if (!statusText || !statusText.trim()) {
+    return isTh ? 'กำลังเตรียมข้อมูล...' : 'Preparing sync...';
+  }
+
+  const trimmed = statusText.trim();
+
+  if (trimmed === 'ยังไม่มีการสแกน') {
+    return isTh ? 'ยังไม่มีการสแกน' : 'No scan started yet';
+  }
+
+  if (
+    trimmed.includes('กำลังเชื่อมต่อกับ Gmail') ||
+    trimmed.includes('กำลังเริ่มต้นระบบและเชื่อมต่อ Gmail')
+  ) {
+    return isTh
+      ? 'กำลังเชื่อมต่อกับ Gmail และตรวจสอบบัญชี...'
+      : 'Connecting to Gmail and verifying account...';
+  }
+
+  if (trimmed === 'เริ่มการสแกนอีเมล...') {
+    return isTh ? 'เริ่มการสแกนอีเมล...' : 'Starting email scan...';
+  }
+
+  const searchingMatch = trimmed.match(/^กำลังค้นหาอีเมลของ\s+(.+?)\.\.\.$/);
+  if (searchingMatch) {
+    const broker = searchingMatch[1].trim();
+    return isTh ? `กำลังค้นหาอีเมลของ ${broker}...` : `Searching emails for ${broker}...`;
+  }
+
+  const notFoundMatch = trimmed.match(/^ไม่พบอีเมลของ\s+(.+)$/);
+  if (notFoundMatch) {
+    const broker = notFoundMatch[1].trim();
+    return isTh ? `ไม่พบอีเมลของ ${broker}` : `No emails found for ${broker}`;
+  }
+
+  const foundCountMatch = trimmed.match(/^\[([^\]]+)\]\s+พบ\s+(\d+)\s+อีเมล$/);
+  if (foundCountMatch) {
+    const [, broker, count] = foundCountMatch;
+    return isTh ? `[${broker}] พบ ${count} อีเมล` : `[${broker}] Found ${count} emails`;
+  }
+
+  const searchErrMatch = trimmed.match(/^\[([^\]]+)\]\s+เกิดข้อผิดพลาดในการค้นหาอีเมล$/);
+  if (searchErrMatch) {
+    const [, broker] = searchErrMatch;
+    return isTh
+      ? `[${broker}] เกิดข้อผิดพลาดในการค้นหาอีเมล`
+      : `[${broker}] Error searching emails`;
+  }
+
+  const pvdCheckingMatch = trimmed.match(/^\[([^\]]+)\]\s+\[(\d+)\/(\d+)\]\s+กำลังตรวจสอบรายงาน PVD\.\.\.$/);
+  if (pvdCheckingMatch) {
+    const [, broker, current, total] = pvdCheckingMatch;
+    return isTh
+      ? `[${broker}] [${current}/${total}] กำลังตรวจสอบรายงาน PVD...`
+      : `[${broker}] [${current}/${total}] Checking Provident Fund (PVD) statement...`;
+  }
+
+  const skipEmailMatch = trimmed.match(/^\[([^\]]+)\]\s+\[(\d+)\/(\d+)\]\s+ข้ามอีเมลที่เคยสแกนแล้ว$/);
+  if (skipEmailMatch) {
+    const [, broker, current, total] = skipEmailMatch;
+    return isTh
+      ? `[${broker}] [${current}/${total}] ข้ามอีเมลที่เคยสแกนแล้ว`
+      : `[${broker}] [${current}/${total}] Skipped previously scanned email`;
+  }
+
+  const processingSubjectMatch = trimmed.match(/^\[([^\]]+)\]\s+\[(\d+)\/(\d+)\]\s+(.+)$/);
+  if (processingSubjectMatch) {
+    const [, broker, current, total, subject] = processingSubjectMatch;
+    return `[${broker}] [${current}/${total}] ${subject}`;
+  }
+
+  const genericErrMatch = trimmed.match(/^เกิดข้อผิดพลาด:\s*(.+)$/);
+  if (genericErrMatch) {
+    const [, errDetail] = genericErrMatch;
+    return isTh ? `เกิดข้อผิดพลาด: ${errDetail}` : `Error: ${errDetail}`;
+  }
+
+  if (trimmed.includes('การสแกนและนำเข้าข้อมูลเสร็จสิ้นเรียบร้อยแล้ว')) {
+    return isTh
+      ? 'การสแกนและนำเข้าข้อมูลเสร็จสิ้นเรียบร้อยแล้ว'
+      : 'Email scan and import completed successfully';
+  }
+
+  if (trimmed.includes('การสแกนถูกยกเลิกโดยผู้ใช้งาน')) {
+    return isTh
+      ? 'การสแกนถูกยกเลิกโดยผู้ใช้งาน'
+      : 'Email scan was cancelled by user';
+  }
+
+  return trimmed;
 }

@@ -8,14 +8,19 @@ on:
 
 jobs:
   backend-test:
-    name: Backend Tests (Rust)
+    name: Backend Quality & Tests (Rust)
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      checks: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Set up Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
 
       - name: Cache Cargo dependencies
         uses: actions/cache@v4
@@ -30,20 +35,72 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-
 
+      # TODO: Remove continue-on-error once pre-existing rustfmt/clippy debt across untouched backend files is cleared.
+      - name: Check Rust formatting
+        working-directory: backend
+        run: cargo fmt --check
+        continue-on-error: true
+
+      # TODO: Remove continue-on-error once pre-existing clippy warnings across untouched backend modules are resolved.
+      - name: Run Clippy lints
+        working-directory: backend
+        run: cargo clippy --all-targets -- -D warnings
+        continue-on-error: true
+
       - name: Run Backend Tests
-        run: |
-          cd backend
-          cargo test --verbose
+        working-directory: backend
+        run: cargo test --verbose
 
       - name: Security audit Rust crates
         uses: rustsec/audit-check@v2.0.0
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
-        continue-on-error: true
+          working-directory: backend
+
+  python-quality:
+    name: Python Quality & Security (Harvester)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install Python dependencies & quality tools
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r backend/requirements.txt ruff pip-audit
+
+      - name: Lint Python scripts with Ruff
+        # Ignore intentional resilient patterns in harvester & tests:
+        # - E501: long regex/SQL/log strings
+        # - S101,S105,S106,S107: test assertions and test fixture password strings
+        # - S110,S112: intentional fallback try/except/pass|continue in MIME decoding & cleanup
+        # - S310: urllib.request.urlopen against hardcoded https://generativelanguage.googleapis.com
+        # - S311,S608: non-crypto usage & parameterized SQLite placeholders / fixed price_col
+        run: |
+          ruff check backend/scripts/email_harvester.py backend/scripts/test_harvester.py \
+            --select E9,F,B,S \
+            --ignore E501,S101,S105,S106,S107,S110,S112,S310,S311,S608
+
+      - name: Audit Python dependencies (pip-audit)
+        run: pip-audit -r backend/requirements.txt
+
+      - name: Run Python Harvester Unit Tests
+        run: python -m unittest discover -s backend/scripts -p "test_*.py" -v
 
   frontend-quality:
     name: Frontend Quality & Build (React/TypeScript)
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -56,21 +113,85 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
 
       - name: Install dependencies
-        run: |
-          cd frontend
-          npm ci
+        working-directory: frontend
+        run: npm ci
+
+      - name: TypeScript typecheck
+        working-directory: frontend
+        # Use -b --noEmit because tsconfig.json uses project references (files: [])
+        run: npx tsc -b --noEmit
+
+      - name: Run Frontend Linter (oxlint)
+        working-directory: frontend
+        run: npm run lint
 
       - name: Run Frontend Tests (Vitest)
-        run: |
-          cd frontend
-          npm test -- --run
+        working-directory: frontend
+        run: npm test -- --run
 
       - name: Security audit npm packages
-        run: |
-          cd frontend
-          npm audit --audit-level=critical
+        working-directory: frontend
+        run: npm audit --audit-level=critical
 
       - name: Build Production Bundle
+        working-directory: frontend
+        run: npm run build
+
+  enterprise-security-scan:
+    name: Enterprise Security Scan (Hadolint, Trivy, Semgrep, Gitleaks)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository (full history for Gitleaks)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Lint Backend Dockerfile (Hadolint)
+        uses: hadolint/hadolint-action@v3.1.0
+        with:
+          dockerfile: backend/Dockerfile
+          failure-threshold: error
+
+      - name: Lint Frontend Dockerfile (Hadolint)
+        uses: hadolint/hadolint-action@v3.1.0
+        with:
+          dockerfile: frontend/Dockerfile
+          failure-threshold: error
+
+      - name: Cache Trivy vulnerability database
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/trivy
+          key: trivy-db-${{ runner.os }}
+          restore-keys: |
+            trivy-db-
+
+      - name: Trivy Filesystem, Misconfig & Secret Scan
+        uses: aquasecurity/trivy-action@v0.35.0
+        with:
+          scan-type: 'fs'
+          scan-ref: '.'
+          scanners: 'vuln,misconfig,secret'
+          format: 'table'
+          severity: 'CRITICAL,HIGH'
+          ignore-unfixed: true
+          exit-code: '1'
+          cache-dir: ~/.cache/trivy
+
+      - name: Semgrep SAST Scan
+        # Use p/default instead of auto because Semgrep forbids --config auto with --metrics=off
         run: |
-          cd frontend
-          npm run build
+          docker run --rm \
+            -v "${{ github.workspace }}:/src" \
+            -w /src \
+            semgrep/semgrep \
+            semgrep scan --config p/default --severity ERROR --metrics=off --error
+
+      - name: Gitleaks Secret Scan
+        run: |
+          docker run --rm \
+            -v "${{ github.workspace }}:/repo" \
+            zricethezav/gitleaks:latest \
+            detect --source="/repo" --verbose --redact

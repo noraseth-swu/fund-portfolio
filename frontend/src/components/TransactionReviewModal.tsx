@@ -48,7 +48,7 @@ export const TransactionReviewModal: React.FC<Props> = ({
   onSuccess,
   initialPlatform = 'ALL',
 }) => {
-  const { t, locale } = useI18n();
+  const { t } = useI18n();
   const toast = useToast();
   const [items, setItems] = useState<PendingTransaction[]>([]);
   const [loading, setLoading] = useState(true);
@@ -494,7 +494,7 @@ export const TransactionReviewModal: React.FC<Props> = ({
         next.delete(id);
         return next;
       });
-      toast.info(locale === 'th' ? 'ลบรายการรอตรวจสอบเรียบร้อยแล้ว' : 'Removed pending item');
+      toast.info(t('removedPendingToast'));
     } catch (err: any) {
       setMessage({ type: 'error', text: err?.message || 'Delete failed' });
       toast.error(err?.message || 'Delete failed');
@@ -511,7 +511,7 @@ export const TransactionReviewModal: React.FC<Props> = ({
       setItems((prev) => prev.filter((i) => !selectedIds.has(i.id)));
       setSelectedIds(new Set());
       setConfirmAction(null);
-      const msg = locale === 'th' ? `ลบรายการรอตรวจสอบ ${count} รายการเรียบร้อยแล้ว` : `Deleted ${count} pending items`;
+      const msg = t('deletedPendingCountToast', { n: count });
       setMessage({ type: 'success', text: msg });
       toast.info(msg);
     } catch (err: any) {
@@ -529,7 +529,7 @@ export const TransactionReviewModal: React.FC<Props> = ({
     setSubmitting(true);
     try {
       const res = await commitPendingTransactions({ ids: idsToCommit });
-      const msg = locale === 'th' ? `นำเข้า ${res.count} รายการเข้าสู่พอร์ตสำเร็จ!` : `Committed ${res.count} transactions successfully!`;
+      const msg = t('committedCountToast', { n: res.count });
       setMessage({ type: 'success', text: msg });
       toast.success(msg);
       const committedSet = new Set(idsToCommit);
@@ -560,7 +560,7 @@ export const TransactionReviewModal: React.FC<Props> = ({
     setSubmitting(true);
     try {
       const res = await commitPendingTransactions({ all: true });
-      const msg = locale === 'th' ? `นำเข้าข้อมูลทั้งหมด (${res.count} รายการ) เข้าสู่พอร์ตสำเร็จ!` : `Committed all ${res.count} transactions successfully!`;
+      const msg = t('committedAllCountToast', { n: res.count });
       setMessage({ type: 'success', text: msg });
       toast.success(msg);
       setItems([]);
@@ -611,7 +611,7 @@ export const TransactionReviewModal: React.FC<Props> = ({
         note: '',
       });
       await loadPending();
-      setMessage({ type: 'success', text: 'เพิ่มรายการใหม่ลงในรายการรอตรวจสอบแล้ว' });
+      setMessage({ type: 'success', text: t('addedPendingRowMsg') });
     } catch (err: any) {
       setMessage({ type: 'error', text: err?.message || 'Failed to add manual item' });
     } finally {
@@ -634,7 +634,7 @@ export const TransactionReviewModal: React.FC<Props> = ({
               <h2 className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
                 {t('stagedImportTitle')}
                 <span className="text-xs font-semibold px-2 py-0.5 bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 rounded-full">
-                  Staged Import ({items.length} {locale === 'th' ? 'รายการ' : 'items'})
+                  {t('stagedImportBadge', { n: items.length })}
                 </span>
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
@@ -714,11 +714,13 @@ export const TransactionReviewModal: React.FC<Props> = ({
           <div className="flex items-center gap-2.5 text-xs">
             {selectedPlatform !== 'ALL' && (
               <span className="text-slate-500 dark:text-slate-400">
-                ยอดรวม {platformStats[selectedPlatform]?.label || selectedPlatform}:{' '}
+                {t('platformTotalLabel', { platform: platformStats[selectedPlatform]?.label || selectedPlatform })}{' '}
                 <b className="text-indigo-600 dark:text-indigo-400 font-mono font-bold">
-                  ฿{(platformStats[selectedPlatform]?.totalAmount || 0).toLocaleString('en-US', {
-                    minimumFractionDigits: 2,
-                    maximumFractionDigits: 2,
+                  {t('thbAmount', {
+                    amount: (platformStats[selectedPlatform]?.totalAmount || 0).toLocaleString('en-US', {
+                      minimumFractionDigits: 2,
+                      maximumFractionDigits: 2,
+                    }),
                   })}
                 </b>
               </span>
@@ -729,20 +731,22 @@ export const TransactionReviewModal: React.FC<Props> = ({
                 type="button"
                 onClick={selectAllFiltered}
                 className="px-2.5 py-1 text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/50 rounded-md transition cursor-pointer"
-                title="เลือกทุกรายการที่แสดงตามตัวกรองนี้"
+                title={t('selectAllFilteredTooltip')}
               >
                 {selectedPlatform === 'ALL'
-                  ? 'เลือกทั้งหมด'
-                  : `เลือกทั้งหมดของ ${platformStats[selectedPlatform]?.label || selectedPlatform}`}
+                  ? t('selectAllLabel')
+                  : t('selectAllPlatformLabel', {
+                      platform: platformStats[selectedPlatform]?.label || selectedPlatform,
+                    })}
               </button>
               <span className="text-slate-300 dark:text-slate-600">|</span>
               <button
                 type="button"
                 onClick={deselectAllFiltered}
                 className="px-2 py-1 text-[11px] font-semibold text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-md transition cursor-pointer"
-                title="ยกเลิกการเลือกในกลุ่มนี้"
+                title={t('deselectGroupTooltip')}
               >
-                ยกเลิกเลือก
+                {t('deselectShortLabel')}
               </button>
             </div>
           </div>
@@ -760,7 +764,7 @@ export const TransactionReviewModal: React.FC<Props> = ({
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
-              ทั้งหมด ({counts.ALL})
+              {t('filterTabAll', { n: counts.ALL })}
             </button>
             <button
               onClick={() => setActiveTab('EXACT')}
@@ -771,7 +775,7 @@ export const TransactionReviewModal: React.FC<Props> = ({
               }`}
             >
               <span className="w-2 h-2 rounded-full bg-emerald-400" />
-              ตรงเป๊ะ ({counts.EXACT})
+              {t('filterTabExact', { n: counts.EXACT })}
             </button>
             <button
               onClick={() => setActiveTab('FUZZY')}
@@ -782,7 +786,7 @@ export const TransactionReviewModal: React.FC<Props> = ({
               }`}
             >
               <span className="w-2 h-2 rounded-full bg-amber-400" />
-              ใกล้เคียง ({counts.FUZZY})
+              {t('filterTabFuzzy', { n: counts.FUZZY })}
             </button>
             <button
               onClick={() => setActiveTab('NONE')}
@@ -793,7 +797,7 @@ export const TransactionReviewModal: React.FC<Props> = ({
               }`}
             >
               <span className="w-2 h-2 rounded-full bg-rose-400" />
-              ต้องเลือกเอง ({counts.NONE})
+              {t('filterTabNone', { n: counts.NONE })}
             </button>
           </div>
 
@@ -805,7 +809,7 @@ export const TransactionReviewModal: React.FC<Props> = ({
                 type="text"
                 value={filterText}
                 onChange={(e) => setFilterText(e.target.value)}
-                placeholder="กรองชื่อกองทุน/ไฟล์..."
+                placeholder={t('filterPendingPlaceholder')}
                 className="pl-8 pr-3 py-1.5 text-xs bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-800 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-1.5 focus:ring-indigo-500 w-48 font-medium"
               />
             </div>
@@ -815,14 +819,14 @@ export const TransactionReviewModal: React.FC<Props> = ({
               className="px-3 py-1.5 text-xs font-semibold bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 hover:border-indigo-400 text-slate-700 dark:text-slate-200 rounded-lg flex items-center gap-1.5 transition-colors"
             >
               <Plus className="w-3.5 h-3.5 text-indigo-600" />
-              เพิ่มแถว
+              {t('addRow')}
             </button>
 
             <button
               onClick={loadPending}
               disabled={loading}
               className="p-1.5 text-slate-500 hover:text-indigo-600 dark:text-slate-400 dark:hover:text-indigo-400 border border-slate-300 dark:border-slate-700 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-              title="รีเฟรชรายการ"
+              title={t('refreshListTooltip')}
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
             </button>
@@ -836,7 +840,7 @@ export const TransactionReviewModal: React.FC<Props> = ({
             className="px-6 py-3 bg-indigo-50/50 dark:bg-indigo-950/20 border-b border-indigo-100 dark:border-indigo-900/50 grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2 items-end animate-in fade-in"
           >
             <div>
-              <label className="text-[10px] font-semibold text-slate-600 dark:text-slate-400 uppercase">วันที่</label>
+              <label className="text-[10px] font-semibold text-slate-600 dark:text-slate-400 uppercase">{t('transDate')}</label>
               <input
                 type="date"
                 required
@@ -846,7 +850,7 @@ export const TransactionReviewModal: React.FC<Props> = ({
               />
             </div>
             <div>
-              <label className="text-[10px] font-semibold text-slate-600 dark:text-slate-400 uppercase">แพลตฟอร์ม</label>
+              <label className="text-[10px] font-semibold text-slate-600 dark:text-slate-400 uppercase">{t('platform')}</label>
               <select
                 value={newRow.platform}
                 onChange={(e) => setNewRow({ ...newRow, platform: e.target.value })}
@@ -859,18 +863,18 @@ export const TransactionReviewModal: React.FC<Props> = ({
               </select>
             </div>
             <div>
-              <label className="text-[10px] font-semibold text-slate-600 dark:text-slate-400 uppercase">ประเภท</label>
+              <label className="text-[10px] font-semibold text-slate-600 dark:text-slate-400 uppercase">{t('transType')}</label>
               <select
                 value={newRow.trans_type}
                 onChange={(e) => setNewRow({ ...newRow, trans_type: e.target.value })}
                 className="w-full text-xs px-2 py-1 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded text-slate-800 dark:text-slate-100 font-medium"
               >
-                <option value="BUY">ซื้อ (BUY)</option>
-                <option value="SELL">ขาย (SELL)</option>
+                <option value="BUY">{t('buyShortLabel')}</option>
+                <option value="SELL">{t('sellShortLabel')}</option>
               </select>
             </div>
             <div className="lg:col-span-2">
-              <label className="text-[10px] font-semibold text-slate-600 dark:text-slate-400 uppercase">ค้นหากองทุน (SEC)</label>
+              <label className="text-[10px] font-semibold text-slate-600 dark:text-slate-400 uppercase">{t('fundSearch')}</label>
               <FundSearchCombobox
                 value={newRow.fund_abbr || newRow.raw_fund_name}
                 projId={newRow.proj_id}
@@ -886,7 +890,7 @@ export const TransactionReviewModal: React.FC<Props> = ({
               />
             </div>
             <div>
-              <label className="text-[10px] font-semibold text-slate-600 dark:text-slate-400 uppercase">NAV / ราคา</label>
+              <label className="text-[10px] font-semibold text-slate-600 dark:text-slate-400 uppercase">{t('navPriceShortLabel')}</label>
               <input
                 type="number"
                 step="0.0001"
@@ -902,7 +906,7 @@ export const TransactionReviewModal: React.FC<Props> = ({
               />
             </div>
             <div>
-              <label className="text-[10px] font-semibold text-slate-600 dark:text-slate-400 uppercase">ยอดเงิน (THB)</label>
+              <label className="text-[10px] font-semibold text-slate-600 dark:text-slate-400 uppercase">{t('amountThbShortLabel')}</label>
               <input
                 type="number"
                 step="0.01"
@@ -923,7 +927,7 @@ export const TransactionReviewModal: React.FC<Props> = ({
                 disabled={submitting}
                 className="flex-1 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded text-xs font-semibold shadow-sm transition-colors"
               >
-                บันทึก
+                {t('saveShortBtn')}
               </button>
               <button
                 type="button"
@@ -957,16 +961,16 @@ export const TransactionReviewModal: React.FC<Props> = ({
           {loading ? (
             <div className="h-64 flex flex-col items-center justify-center text-slate-400 gap-2">
               <RefreshCw className="w-6 h-6 animate-spin text-indigo-500" />
-              <p className="text-xs">กำลังโหลดรายการรอตรวจสอบ...</p>
+              <p className="text-xs">{t('loadingPendingItems')}</p>
             </div>
           ) : filteredItems.length === 0 ? (
             <div className="h-64 flex flex-col items-center justify-center text-slate-400 gap-2">
               <CheckCircle2 className="w-10 h-10 text-emerald-500" />
               <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">
-                ไม่มีรายการค้างรอตรวจสอบ
+                {t('noPendingItemsTitle')}
               </p>
               <p className="text-xs text-slate-400">
-                ข้อมูลทุกรายการได้รับการยืนยันเข้าพอร์ตเรียบร้อยแล้ว
+                {t('noPendingItemsDesc')}
               </p>
             </div>
           ) : (
@@ -982,15 +986,15 @@ export const TransactionReviewModal: React.FC<Props> = ({
                         className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
                       />
                     </th>
-                    <th className="p-3 w-36 min-w-[145px]">วันที่</th>
+                    <th className="p-3 w-36 min-w-[145px]">{t('transDate')}</th>
                     <th className="p-3 w-24">Platform</th>
-                    <th className="p-3 w-20">ประเภท</th>
-                    <th className="p-3 min-w-[340px] xl:min-w-[400px]">ชื่อกองทุนต้นฉบับ & การจับคู่ SEC</th>
-                    <th className="p-3 w-28 text-right">จำนวนหน่วย</th>
-                    <th className="p-3 w-28 text-right">NAV / หน่วย</th>
-                    <th className="p-3 w-28 text-right">ยอดเงินรวม (THB)</th>
-                    <th className="p-3 w-28">แหล่งที่มา</th>
-                    <th className="p-3 w-16 text-center">จัดการ</th>
+                    <th className="p-3 w-20">{t('transType')}</th>
+                    <th className="p-3 min-w-[340px] xl:min-w-[400px]">{t('colFundAndSecMatch')}</th>
+                    <th className="p-3 w-28 text-right">{t('colUnitsCount')}</th>
+                    <th className="p-3 w-28 text-right">{t('colNavPerUnit')}</th>
+                    <th className="p-3 w-28 text-right">{t('colTotalAmountThb')}</th>
+                    <th className="p-3 w-28">{t('colSource')}</th>
+                    <th className="p-3 w-16 text-center">{t('actionManage')}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -1056,7 +1060,7 @@ export const TransactionReviewModal: React.FC<Props> = ({
                                 ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800'
                                 : 'bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800'
                             }`}
-                            title="คลิกเพื่อสลับ BUY/SELL"
+                            title={t('toggleBuySellTooltip')}
                           >
                             {it.trans_type}
                           </span>
@@ -1072,17 +1076,17 @@ export const TransactionReviewModal: React.FC<Props> = ({
                               </span>
                               {it.match_confidence === 'EXACT' && (
                                 <span className="px-1.5 py-0.2 bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 rounded text-[10px] font-semibold">
-                                  ตรง 100%
+                                  {t('matchExactBadge')}
                                 </span>
                               )}
                               {it.match_confidence === 'FUZZY' && (
                                 <span className="px-1.5 py-0.2 bg-amber-100 dark:bg-amber-950/70 text-amber-700 dark:text-amber-300 rounded text-[10px] font-semibold">
-                                  ใกล้เคียง
+                                  {t('matchFuzzyBadge')}
                                 </span>
                               )}
                               {it.match_confidence === 'NONE' && (
                                 <span className="px-1.5 py-0.2 bg-rose-100 dark:bg-rose-950/70 text-rose-700 dark:text-rose-300 rounded text-[10px] font-semibold flex items-center gap-0.5">
-                                  <AlertTriangle className="w-2.5 h-2.5" /> ต้องเลือก
+                                  <AlertTriangle className="w-2.5 h-2.5" /> {t('matchNoneBadge')}
                                 </span>
                               )}
                             </div>
@@ -1125,7 +1129,7 @@ export const TransactionReviewModal: React.FC<Props> = ({
                                           const nav = classNavs[`${it.id}_${cls}`];
                                           return (
                                             <option key={cls} value={cls}>
-                                              {cls} {nav ? `(NAV ฿${nav})` : ''}
+                                              {cls} {nav ? t('navThbLabel', { nav }) : ''}
                                             </option>
                                           );
                                         })}
@@ -1161,7 +1165,7 @@ export const TransactionReviewModal: React.FC<Props> = ({
                                                   : 'text-indigo-600 dark:text-indigo-400 font-semibold'
                                               }`}
                                             >
-                                              ฿{nav}
+                                              {t('thbAmount', { amount: nav })}
                                             </span>
                                           )}
                                         </button>
@@ -1198,11 +1202,11 @@ export const TransactionReviewModal: React.FC<Props> = ({
                             {it.nav_source && (
                               <div className="text-[10px] text-slate-400">
                                 {it.nav_source === 'SEC_HISTORY' ? (
-                                  <span className="text-emerald-600 dark:text-emerald-400 font-medium">NAV วันที่ทำรายการ</span>
+                                  <span className="text-emerald-600 dark:text-emerald-400 font-medium">{t('navSourceHistory')}</span>
                                 ) : it.nav_source === 'SEC_LATEST' ? (
-                                  <span className="text-amber-600 dark:text-amber-400 font-medium">NAV ล่าสุด</span>
+                                  <span className="text-amber-600 dark:text-amber-400 font-medium">{t('navSourceLatest')}</span>
                                 ) : (
-                                  <span>จาก PDF</span>
+                                  <span>{t('navSourcePdf')}</span>
                                 )}
                               </div>
                             )}
@@ -1233,7 +1237,7 @@ export const TransactionReviewModal: React.FC<Props> = ({
                             type="button"
                             onClick={() => handleDeleteRow(it.id)}
                             className="p-1.5 text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-lg transition-colors"
-                            title="ลบรายการนี้"
+                            title={t('deleteThisItemTooltip')}
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
@@ -1251,7 +1255,7 @@ export const TransactionReviewModal: React.FC<Props> = ({
         <div className="px-6 py-4 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-3">
           <div className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-2">
             <span>
-              เลือกอยู่ <b>{selectedIds.size}</b> จาก {items.length} รายการ
+              {t('selectedOutOfTotalPrefix')} <b>{selectedIds.size}</b> {t('selectedOutOfTotalMiddle')} {t('itemsCountUnit', { n: items.length })}
             </span>
             {selectedIds.size > 0 && (
               <button
@@ -1261,7 +1265,7 @@ export const TransactionReviewModal: React.FC<Props> = ({
                 className="text-xs text-rose-600 dark:text-rose-400 hover:underline flex items-center gap-1 font-medium ml-2 cursor-pointer"
               >
                 <Trash2 className="w-3.5 h-3.5" />
-                ลบรายการที่เลือก
+                {t('deleteSelectedItemsBtn')}
               </button>
             )}
           </div>
@@ -1273,7 +1277,7 @@ export const TransactionReviewModal: React.FC<Props> = ({
               disabled={submitting}
               className="px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-800 rounded-xl transition-colors cursor-pointer"
             >
-              ไว้ทำต่อทีหลัง (บันทึกไว้ใน Pending)
+              {t('keepPendingBtn')}
             </button>
 
             {selectedPlatform !== 'ALL' && selectedInCurrentPlatform.length > 0 && (
@@ -1285,7 +1289,10 @@ export const TransactionReviewModal: React.FC<Props> = ({
               >
                 <CheckCircle2 className="w-3.5 h-3.5 text-indigo-600" />
                 <span>
-                  ยืนยันเฉพาะ {platformStats[selectedPlatform]?.label || selectedPlatform} ({selectedInCurrentPlatform.length})
+                  {t('commitPlatformOnlyBtn', {
+                    platform: platformStats[selectedPlatform]?.label || selectedPlatform,
+                    n: selectedInCurrentPlatform.length,
+                  })}
                 </span>
               </button>
             )}
@@ -1296,7 +1303,7 @@ export const TransactionReviewModal: React.FC<Props> = ({
               disabled={submitting || selectedIds.size === 0}
               className="px-4 py-2 text-xs font-semibold bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 rounded-xl transition-colors disabled:opacity-50 cursor-pointer"
             >
-              ยืนยันที่เลือก ({selectedIds.size})
+              {t('commitSelectedBtn', { n: selectedIds.size })}
             </button>
 
             <button
@@ -1306,7 +1313,7 @@ export const TransactionReviewModal: React.FC<Props> = ({
               className="px-5 py-2 text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl shadow-md hover:shadow-lg transition-all flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
             >
               <CheckCircle2 className="w-4 h-4" />
-              ยืนยันทั้งหมด ({items.length} รายการ)
+              {t('commitAllBtn', { n: items.length })}
             </button>
           </div>
         </div>
@@ -1333,21 +1340,13 @@ export const TransactionReviewModal: React.FC<Props> = ({
               <div className="flex-1 min-w-0">
                 <h3 className="text-lg font-bold text-slate-900 dark:text-white">
                   {confirmAction.type === 'commit_all'
-                    ? locale === 'th'
-                      ? 'ยืนยันนำเข้าทุกรายการเข้าพอร์ต'
-                      : 'Commit All Transactions'
-                    : locale === 'th'
-                    ? 'ยืนยันลบรายการที่เลือก'
-                    : 'Delete Selected Pending Items'}
+                    ? t('confirmCommitAllTitle')
+                    : t('confirmDeletePendingTitle')}
                 </h3>
                 <p className="text-sm text-slate-500 dark:text-slate-400 mt-2">
                   {confirmAction.type === 'commit_all'
-                    ? locale === 'th'
-                      ? `คุณต้องการยืนยันนำเข้าข้อมูลทั้ง ${confirmAction.count} รายการเข้าสู่พอร์ตการลงทุนใช่หรือไม่?`
-                      : `Are you sure you want to commit all ${confirmAction.count} transactions into your portfolio?`
-                    : locale === 'th'
-                    ? `คุณต้องการลบรายการที่เลือก ${confirmAction.count} รายการออกจากคิวรอตรวจสอบใช่หรือไม่?`
-                    : `Are you sure you want to delete ${confirmAction.count} selected pending items?`}
+                    ? t('confirmCommitAllDesc', { n: confirmAction.count })
+                    : t('confirmDeletePendingDesc', { n: confirmAction.count })}
                 </p>
               </div>
             </div>
@@ -1374,17 +1373,17 @@ export const TransactionReviewModal: React.FC<Props> = ({
                 {submitting ? (
                   <>
                     <RefreshCw className="w-4 h-4 animate-spin" />
-                    <span>กำลังประมวลผล...</span>
+                    <span>{t('processingShort')}</span>
                   </>
                 ) : confirmAction.type === 'commit_all' ? (
                   <>
                     <CheckCircle2 className="w-4 h-4" />
-                    <span>ยืนยันนำเข้า ({confirmAction.count})</span>
+                    <span>{t('confirmCommitBtn', { n: confirmAction.count })}</span>
                   </>
                 ) : (
                   <>
                     <Trash2 className="w-4 h-4" />
-                    <span>ลบรายการ ({confirmAction.count})</span>
+                    <span>{t('confirmDeleteBtn', { n: confirmAction.count })}</span>
                   </>
                 )}
               </button>

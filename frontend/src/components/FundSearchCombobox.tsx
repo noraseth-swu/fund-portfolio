@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Search, Check, Sparkles, X } from 'lucide-react';
 import { searchFunds, type FundSearchResult, type FundSuggestion } from '../lib/api';
+import { useI18n } from '../lib/i18n';
 
 interface Props {
   value: string;
@@ -21,8 +22,10 @@ export const FundSearchCombobox: React.FC<Props> = ({
   projId,
   suggestions = [],
   onChange,
-  placeholder = 'ค้นหากองทุน (SEC)...',
+  placeholder,
 }) => {
+  const { t } = useI18n();
+  const resolvedPlaceholder = placeholder ?? t('fundSearchDefaultPlaceholder');
   const [query, setQuery] = useState(value);
   const [isOpen, setIsOpen] = useState(false);
   const [results, setResults] = useState<FundSearchResult[]>([]);
@@ -98,7 +101,7 @@ export const FundSearchCombobox: React.FC<Props> = ({
             setIsOpen(true);
           }}
           onFocus={() => setIsOpen(true)}
-          placeholder={placeholder}
+          placeholder={resolvedPlaceholder}
           className="w-full pl-8 pr-7 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-800 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-1.5 focus:ring-indigo-500 font-medium"
         />
         {query && (
@@ -119,7 +122,7 @@ export const FundSearchCombobox: React.FC<Props> = ({
       {suggestions.length > 0 && !projId && (
         <div className="flex flex-wrap gap-1 mt-1">
           <span className="text-[10px] text-amber-600 dark:text-amber-400 flex items-center gap-0.5">
-            <Sparkles className="w-2.5 h-2.5" /> แนะนำ:
+            <Sparkles className="w-2.5 h-2.5" /> {t('suggestedPrefix')}
           </span>
           {suggestions.map((s) => (
             <button
@@ -146,11 +149,11 @@ export const FundSearchCombobox: React.FC<Props> = ({
       {isOpen && (
         <div className="absolute z-[110] left-0 mt-1 min-w-[380px] sm:min-w-[480px] max-w-[90vw] max-h-64 overflow-y-auto bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl shadow-2xl text-left ring-1 ring-slate-900/10 dark:ring-white/10 backdrop-blur-md">
           {loading && (
-            <div className="p-3 text-xs text-slate-400 text-center">กำลังค้นหาในฐานข้อมูล SEC...</div>
+            <div className="p-3 text-xs text-slate-400 text-center">{t('searchingSecDb')}</div>
           )}
 
           {!loading && results.length === 0 && query.trim().length >= 2 && (
-            <div className="p-3 text-xs text-slate-400 text-center">ไม่พบกองทุนที่ตรงกัน</div>
+            <div className="p-3 text-xs text-slate-400 text-center">{t('noMatchingFund')}</div>
           )}
 
           {!loading &&

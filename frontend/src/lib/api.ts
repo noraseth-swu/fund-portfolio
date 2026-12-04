@@ -314,6 +314,8 @@ export interface EmailSyncProgress {
   is_running: boolean;
   completed?: boolean;
   cancelled?: boolean;
+  failed?: boolean;
+  error_message?: string;
   user_id?: string;
   broker?: string;
   broker_index?: number;
@@ -326,6 +328,8 @@ export interface EmailSyncProgress {
   attachments_found?: number;
   transactions_inserted?: number;
   transactions_skipped?: number;
+  new_tx_count?: number;
+  skipped_tx_count?: number;
   tokens_used?: {
     prompt_tokens: number;
     candidates_tokens: number;

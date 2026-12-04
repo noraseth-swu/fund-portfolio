@@ -148,15 +148,15 @@ export const BatchTransactionTable: React.FC<Props> = ({
           <thead className="bg-slate-800/90 sticky top-0 z-20 text-slate-300 font-semibold border-b border-slate-700">
             <tr>
               <th className="py-2.5 px-3 w-10 text-center">#</th>
-              <th className="py-2.5 px-3 min-w-[150px]">{t('transDate') || 'วันที่'}</th>
-              <th className="py-2.5 px-3 min-w-[130px]">{t('platform') || 'แพลตฟอร์ม'}</th>
-              <th className="py-2.5 px-3 min-w-[340px] xl:min-w-[380px]">{t('fundSearch') || 'กองทุน (SEC)'}</th>
-              <th className="py-2.5 px-3 w-28 text-center">{t('transType') || 'ประเภท'}</th>
-              <th className="py-2.5 px-3 w-28 text-right">{t('units') || 'หน่วย'}</th>
-              <th className="py-2.5 px-3 w-28 text-right">{t('price') || 'ราคา/NAV'}</th>
-              <th className="py-2.5 px-3 w-28 text-right">{t('totalAmount') || 'มูลค่ารวม'}</th>
-              <th className="py-2.5 px-3 w-24 text-right">{t('fee') || 'ค่าธรรมเนียม'}</th>
-              <th className="py-2.5 px-3 min-w-[130px]">{t('note') || 'บันทึก'}</th>
+              <th className="py-2.5 px-3 min-w-[150px]">{t('transDate')}</th>
+              <th className="py-2.5 px-3 min-w-[130px]">{t('platform')}</th>
+              <th className="py-2.5 px-3 min-w-[340px] xl:min-w-[380px]">{t('fundSearch')}</th>
+              <th className="py-2.5 px-3 w-28 text-center">{t('transType')}</th>
+              <th className="py-2.5 px-3 w-28 text-right">{t('units')}</th>
+              <th className="py-2.5 px-3 w-28 text-right">{t('price')}</th>
+              <th className="py-2.5 px-3 w-28 text-right">{t('totalAmount')}</th>
+              <th className="py-2.5 px-3 w-24 text-right">{t('fee')}</th>
+              <th className="py-2.5 px-3 min-w-[130px]">{t('note')}</th>
               <th className="py-2.5 px-2 w-12 text-center"></th>
             </tr>
           </thead>
@@ -211,7 +211,7 @@ export const BatchTransactionTable: React.FC<Props> = ({
                       value={row.fundAbbr || ''}
                       projId={row.projId}
                       onChange={(fund) => handleFundChange(row.id, fund)}
-                      placeholder={t('searchFund') || 'ค้นหากองทุน...'}
+                      placeholder={t('searchFund')}
                     />
                   </td>
 
@@ -293,7 +293,7 @@ export const BatchTransactionTable: React.FC<Props> = ({
                   <td className="py-2 px-2">
                     <input
                       type="text"
-                      placeholder={t('notePlaceholder') || 'บันทึกเพิ่มเติม...'}
+                      placeholder={t('notePlaceholder')}
                       value={row.note}
                       onChange={(e) => updateRow(row.id, { note: e.target.value })}
                       className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-slate-200 focus:outline-none focus:border-indigo-500 text-xs"
@@ -307,7 +307,7 @@ export const BatchTransactionTable: React.FC<Props> = ({
                       disabled={rows.length <= 1}
                       onClick={() => handleRemoveRow(row.id)}
                       className="p-1 text-slate-400 hover:text-rose-400 disabled:opacity-30 disabled:hover:text-slate-400 transition cursor-pointer"
-                      title={t('removeRow') || 'ลบแถว'}
+                      title={t('removeRow')}
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -327,7 +327,7 @@ export const BatchTransactionTable: React.FC<Props> = ({
           className="flex items-center gap-1.5 px-3 py-1.5 bg-indigo-600/20 hover:bg-indigo-600/30 text-indigo-300 border border-indigo-500/30 rounded-xl text-xs font-semibold transition cursor-pointer"
         >
           <Plus className="w-3.5 h-3.5" />
-          <span>{t('addRow') || 'เพิ่มแถว'}</span>
+          <span>{t('addRow')}</span>
         </button>
       </div>
     </div>

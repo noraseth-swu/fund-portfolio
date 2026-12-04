@@ -20,6 +20,7 @@ import {
   CheckCircle2,
   RefreshCw,
 } from 'lucide-react';
+import { useI18n } from '../lib/i18n';
 
 interface Props {
   isOpen: boolean;
@@ -51,6 +52,7 @@ const BANK_BADGES: Record<string, { label: string; badge: string; bg: string }> 
 };
 
 export const SyncCacheManagerModal: React.FC<Props> = ({ isOpen, onClose, onResyncStarted }) => {
+  const { t } = useI18n();
   const [activeTab, setActiveTab] = useState<'reset' | 'list'>('reset');
   const [stats, setStats] = useState<SyncCacheStats | null>(null);
   const [loadingStats, setLoadingStats] = useState(false);
@@ -111,11 +113,17 @@ export const SyncCacheManagerModal: React.FC<Props> = ({ isOpen, onClose, onResy
         clear_pending: clearPending,
       });
 
-      const bankLabel = selectedBroker === 'ALL' ? 'ทุกธนาคาร' : selectedBroker;
+      const bankLabel = selectedBroker === 'ALL' ? t('cacheAllBanksLabel') : selectedBroker;
+      const pendingSuffix = clearPending
+        ? t('cacheResetSuccessPendingSuffix', { count: res.deleted_pending })
+        : '';
       setActionSuccess(
-        `ล้างแคชอีเมล ${bankLabel} สำเร็จ! ลบไปแล้ว ${res.deleted_emails} ฉบับ, ไฟล์แนบ ${res.deleted_attachments} ไฟล์${
-          clearPending ? `, รายการรอดำเนินการ ${res.deleted_pending} รายการ` : ''
-        }`
+        t('cacheResetSuccess', {
+          bank: bankLabel,
+          emails: res.deleted_emails,
+          attachments: res.deleted_attachments,
+          pending: pendingSuffix,
+        })
       );
 
       await fetchStats();
@@ -132,7 +140,7 @@ export const SyncCacheManagerModal: React.FC<Props> = ({ isOpen, onClose, onResy
       }
     } catch (err: any) {
       console.error('Reset error:', err);
-      alert(err.message || 'เกิดข้อผิดพลาดในการล้างแคช');
+      alert(err.message || t('cacheResetError'));
     } finally {
       setIsResetting(false);
     }
@@ -145,7 +153,7 @@ export const SyncCacheManagerModal: React.FC<Props> = ({ isOpen, onClose, onResy
       setCachedEmails((prev) => prev.filter((item) => item.message_id !== messageId));
       fetchStats();
     } catch (err: any) {
-      alert(err.message || 'ไม่สามารถลบอีเมลออกจากแคชได้');
+      alert(err.message || t('cacheDeleteEmailError'));
     } finally {
       setDeletingId(null);
     }
@@ -178,10 +186,10 @@ export const SyncCacheManagerModal: React.FC<Props> = ({ isOpen, onClose, onResy
             </div>
             <div>
               <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                จัดการแคชอีเมล & สแกนใหม่ (Sync Cache & Resync)
+                {t('cacheManagerTitle')}
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                ล้างบันทึกอีเมลที่เคยสแกนแล้ว เพื่อสั่งให้ระบบอ่านและประมวลผลใหม่อีกครั้ง
+                {t('cacheManagerSubtitle')}
               </p>
             </div>
           </div>
@@ -206,7 +214,7 @@ export const SyncCacheManagerModal: React.FC<Props> = ({ isOpen, onClose, onResy
             }`}
           >
             <RotateCw className="w-4 h-4" />
-            <span>สรุปแคชและล้างข้อมูล (Reset & Resync)</span>
+            <span>{t('cacheTabReset')}</span>
           </button>
           <button
             type="button"
@@ -221,7 +229,7 @@ export const SyncCacheManagerModal: React.FC<Props> = ({ isOpen, onClose, onResy
             }`}
           >
             <Mail className="w-4 h-4" />
-            <span>รายการอีเมลในแคช ({stats?.total_emails ?? '...'})</span>
+            <span>{t('cacheTabList', { n: stats?.total_emails ?? '...' })}</span>
           </button>
         </div>
 
@@ -241,9 +249,9 @@ export const SyncCacheManagerModal: React.FC<Props> = ({ isOpen, onClose, onResy
                 <Mail className="w-4 h-4" />
               </div>
               <div>
-                <div className="text-[11px] text-slate-500 dark:text-slate-400">อีเมลที่จำในแคช</div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">{t('cacheMetricEmails')}</div>
                 <div className="text-base font-bold text-slate-900 dark:text-white font-mono">
-                  {loadingStats ? '...' : (stats?.total_emails ?? 0).toLocaleString()} ฉบับ
+                  {t('emailsCountUnit', { n: loadingStats ? '...' : (stats?.total_emails ?? 0).toLocaleString() })}
                 </div>
               </div>
             </div>
@@ -253,9 +261,9 @@ export const SyncCacheManagerModal: React.FC<Props> = ({ isOpen, onClose, onResy
                 <FileCheck2 className="w-4 h-4" />
               </div>
               <div>
-                <div className="text-[11px] text-slate-500 dark:text-slate-400">ไฟล์แนบ PDF ที่จำในแคช</div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">{t('cacheMetricAttachments')}</div>
                 <div className="text-base font-bold text-slate-900 dark:text-white font-mono">
-                  {loadingStats ? '...' : (stats?.total_attachments ?? 0).toLocaleString()} ไฟล์
+                  {t('attachmentsCountUnit', { n: loadingStats ? '...' : (stats?.total_attachments ?? 0).toLocaleString() })}
                 </div>
               </div>
             </div>
@@ -265,9 +273,9 @@ export const SyncCacheManagerModal: React.FC<Props> = ({ isOpen, onClose, onResy
                 <Clock className="w-4 h-4" />
               </div>
               <div>
-                <div className="text-[11px] text-slate-500 dark:text-slate-400">รายการรอดำเนินการ (Pending)</div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">{t('cacheMetricPending')}</div>
                 <div className="text-base font-bold text-slate-900 dark:text-white font-mono">
-                  {loadingStats ? '...' : (stats?.pending_count ?? 0).toLocaleString()} รายการ
+                  {t('itemsCountUnit', { n: loadingStats ? '...' : (stats?.pending_count ?? 0).toLocaleString() })}
                 </div>
               </div>
             </div>
@@ -278,7 +286,7 @@ export const SyncCacheManagerModal: React.FC<Props> = ({ isOpen, onClose, onResy
               {/* Bank Breakdown Selector */}
               <div className="space-y-2">
                 <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
-                  เลือกธนาคาร / สถาบันการเงินที่ต้องการล้างแคช:
+                  {t('cacheSelectBrokerLabel')}
                 </label>
                 <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
                   <button
@@ -290,9 +298,9 @@ export const SyncCacheManagerModal: React.FC<Props> = ({ isOpen, onClose, onResy
                         : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-slate-300'
                     }`}
                   >
-                    <span className="text-xs font-bold text-slate-800 dark:text-slate-200">ทั้งหมด (All)</span>
+                    <span className="text-xs font-bold text-slate-800 dark:text-slate-200">{t('cacheAllOption')}</span>
                     <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 mt-1">
-                      {stats?.total_emails ?? 0} ฉบับ
+                      {t('emailsCountUnit', { n: stats?.total_emails ?? 0 })}
                     </span>
                   </button>
 
@@ -314,7 +322,7 @@ export const SyncCacheManagerModal: React.FC<Props> = ({ isOpen, onClose, onResy
                       >
                         <span className="text-xs font-bold text-slate-800 dark:text-slate-200">{bMeta.label}</span>
                         <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 mt-1">
-                          {count} ฉบับ
+                          {t('emailsCountUnit', { n: count })}
                         </span>
                       </button>
                     );
@@ -332,7 +340,8 @@ export const SyncCacheManagerModal: React.FC<Props> = ({ isOpen, onClose, onResy
                     className="w-4 h-4 rounded text-indigo-600 border-slate-300 focus:ring-indigo-500"
                   />
                   <span>
-                    <strong>ล้างแคชไฟล์แนบ (Attachment Hash Cache)</strong> — เพื่อให้อ่านไฟล์ PDF ซ้ำแม้แฮชไฟล์จะเคยถูกบันทึกไว้
+                    <strong>{t('cacheClearAttachmentsTitle')}</strong>
+                    {t('cacheClearAttachmentsDesc')}
                   </span>
                 </label>
 
@@ -344,7 +353,8 @@ export const SyncCacheManagerModal: React.FC<Props> = ({ isOpen, onClose, onResy
                     className="w-4 h-4 rounded text-indigo-600 border-slate-300 focus:ring-indigo-500"
                   />
                   <span>
-                    <strong>ล้างรายการรอดำเนินการ (Staged Pending Transactions)</strong> — ล้างรายการในหน้ารอตรวจสอบที่ยังไม่ได้กดยืนยัน
+                    <strong>{t('cacheClearPendingTitle')}</strong>
+                    {t('cacheClearPendingDesc')}
                   </span>
                 </label>
               </div>
@@ -359,7 +369,11 @@ export const SyncCacheManagerModal: React.FC<Props> = ({ isOpen, onClose, onResy
                 >
                   <Trash2 className="w-4 h-4" />
                   <span>
-                    {isResetting ? 'กำลังล้างแคช...' : `ล้างแคช ${selectedBroker === 'ALL' ? 'ทั้งหมด' : selectedBroker} เท่านั้น`}
+                    {isResetting
+                      ? t('cacheClearingBtn')
+                      : t('cacheClearOnlyBtn', {
+                          target: selectedBroker === 'ALL' ? t('cacheClearTargetAll') : selectedBroker,
+                        })}
                   </span>
                 </button>
 
@@ -370,7 +384,7 @@ export const SyncCacheManagerModal: React.FC<Props> = ({ isOpen, onClose, onResy
                   className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold shadow-sm flex items-center justify-center gap-2 transition cursor-pointer disabled:opacity-50"
                 >
                   <Play className="w-4 h-4 fill-current" />
-                  <span>ล้างแคชและเริ่มสแกนใหม่ทันที (Resync Now)</span>
+                  <span>{t('cacheClearAndResyncBtn')}</span>
                 </button>
               </div>
             </div>
@@ -386,7 +400,7 @@ export const SyncCacheManagerModal: React.FC<Props> = ({ isOpen, onClose, onResy
                     type="text"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="ค้นหาชื่อหัวข้ออีเมล หรือ Message-ID..."
+                    placeholder={t('cacheSearchPlaceholder')}
                     className="w-full pl-9 pr-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-1.5 focus:ring-indigo-500"
                   />
                 </div>
@@ -403,7 +417,7 @@ export const SyncCacheManagerModal: React.FC<Props> = ({ isOpen, onClose, onResy
                           : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 hover:bg-slate-200'
                       }`}
                     >
-                      {bKey === 'ALL' ? 'ทั้งหมด' : bKey}
+                      {bKey === 'ALL' ? t('allPlatforms') : bKey}
                     </button>
                   ))}
                 </div>
@@ -414,21 +428,21 @@ export const SyncCacheManagerModal: React.FC<Props> = ({ isOpen, onClose, onResy
                 {loadingList ? (
                   <div className="p-8 text-center text-xs text-slate-400 flex items-center justify-center gap-2">
                     <RefreshCw className="w-4 h-4 animate-spin" />
-                    <span>กำลังโหลดรายการอีเมลในแคช...</span>
+                    <span>{t('cacheLoadingList')}</span>
                   </div>
                 ) : filteredList.length === 0 ? (
                   <div className="p-8 text-center text-xs text-slate-400">
-                    ไม่พบรายการอีเมลในแคช
+                    {t('cacheEmptyList')}
                   </div>
                 ) : (
                   <table className="w-full text-left text-xs">
                     <thead className="bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 text-[11px] text-slate-500 font-semibold sticky top-0">
                       <tr>
-                        <th className="p-2.5">ธนาคาร</th>
-                        <th className="p-2.5">หัวข้ออีเมล</th>
-                        <th className="p-2.5">วันที่</th>
-                        <th className="p-2.5 text-right">จำนวน</th>
-                        <th className="p-2.5 text-center">จัดการ</th>
+                        <th className="p-2.5">{t('cacheColBank')}</th>
+                        <th className="p-2.5">{t('cacheColSubject')}</th>
+                        <th className="p-2.5">{t('transDate')}</th>
+                        <th className="p-2.5 text-right">{t('cacheColCount')}</th>
+                        <th className="p-2.5 text-center">{t('actionManage')}</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -445,7 +459,7 @@ export const SyncCacheManagerModal: React.FC<Props> = ({ isOpen, onClose, onResy
                             </td>
                             <td className="p-2.5 max-w-[280px]">
                               <div className="font-medium text-slate-800 dark:text-slate-200 truncate" title={item.subject}>
-                                {item.subject || '(ไม่มีหัวข้อ)'}
+                                {item.subject || t('cacheNoSubject')}
                               </div>
                               <div className="text-[10px] text-slate-400 font-mono truncate" title={item.message_id}>
                                 {item.message_id}
@@ -455,14 +469,14 @@ export const SyncCacheManagerModal: React.FC<Props> = ({ isOpen, onClose, onResy
                               {item.email_date}
                             </td>
                             <td className="p-2.5 whitespace-nowrap text-right font-mono text-slate-700 dark:text-slate-300 font-bold">
-                              {item.tx_count} รายการ
+                              {t('itemsCountUnit', { n: item.tx_count })}
                             </td>
                             <td className="p-2.5 whitespace-nowrap text-center">
                               <button
                                 type="button"
                                 disabled={isDeleting}
                                 onClick={() => handleDeleteSingle(item.message_id)}
-                                title="ลบอีเมลนี้ออกจากแคชเพื่อให้สแกนใหม่"
+                                title={t('cacheDeleteRowTooltip')}
                                 className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition cursor-pointer disabled:opacity-50"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />

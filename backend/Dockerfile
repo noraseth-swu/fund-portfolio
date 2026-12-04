@@ -29,6 +29,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     python3-pip \
     python3-venv \
     dumb-init \
+    procps \
+    tzdata \
+    && ln -snf /usr/share/zoneinfo/Asia/Bangkok /etc/localtime \
+    && echo "Asia/Bangkok" > /etc/timezone \
     && rm -rf /var/lib/apt/lists/*
 
 # Install python dependencies
@@ -50,6 +54,7 @@ RUN chmod +x /app/entrypoint.sh /app/backend
 
 ENV SERVER_PORT=8088
 ENV DATABASE_URL=sqlite:/app/data/portfolio.db
+ENV TZ=Asia/Bangkok
 
 EXPOSE 8088
 

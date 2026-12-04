@@ -33,7 +33,7 @@ import {
 } from '../lib/api';
 import { EmailSyncModal } from './EmailSyncModal';
 import { SyncCacheManagerModal } from './SyncCacheManagerModal';
-import { useI18n } from '../lib/i18n';
+import { useI18n, type TranslationKey } from '../lib/i18n';
 import { useToast } from '../lib/toast';
 
 interface SettingsModalProps {
@@ -45,23 +45,23 @@ interface SettingsModalProps {
 interface MonthItem {
   val: string;
   abbr: string;
-  nameTh: string;
+  nameKey: TranslationKey;
   nameEn: string;
 }
 
 const MONTHS_LIST: MonthItem[] = [
-  { val: '01', abbr: 'Jan', nameTh: 'มกราคม', nameEn: 'January' },
-  { val: '02', abbr: 'Feb', nameTh: 'กุมภาพันธ์', nameEn: 'February' },
-  { val: '03', abbr: 'Mar', nameTh: 'มีนาคม', nameEn: 'March' },
-  { val: '04', abbr: 'Apr', nameTh: 'เมษายน', nameEn: 'April' },
-  { val: '05', abbr: 'May', nameTh: 'พฤษภาคม', nameEn: 'May' },
-  { val: '06', abbr: 'Jun', nameTh: 'มิถุนายน', nameEn: 'June' },
-  { val: '07', abbr: 'Jul', nameTh: 'กรกฎาคม', nameEn: 'July' },
-  { val: '08', abbr: 'Aug', nameTh: 'สิงหาคม', nameEn: 'August' },
-  { val: '09', abbr: 'Sep', nameTh: 'กันยายน', nameEn: 'September' },
-  { val: '10', abbr: 'Oct', nameTh: 'ตุลาคม', nameEn: 'October' },
-  { val: '11', abbr: 'Nov', nameTh: 'พฤศจิกายน', nameEn: 'November' },
-  { val: '12', abbr: 'Dec', nameTh: 'ธันวาคม', nameEn: 'December' },
+  { val: '01', abbr: 'Jan', nameKey: 'monthFull01', nameEn: 'January' },
+  { val: '02', abbr: 'Feb', nameKey: 'monthFull02', nameEn: 'February' },
+  { val: '03', abbr: 'Mar', nameKey: 'monthFull03', nameEn: 'March' },
+  { val: '04', abbr: 'Apr', nameKey: 'monthFull04', nameEn: 'April' },
+  { val: '05', abbr: 'May', nameKey: 'monthFull05', nameEn: 'May' },
+  { val: '06', abbr: 'Jun', nameKey: 'monthFull06', nameEn: 'June' },
+  { val: '07', abbr: 'Jul', nameKey: 'monthFull07', nameEn: 'July' },
+  { val: '08', abbr: 'Aug', nameKey: 'monthFull08', nameEn: 'August' },
+  { val: '09', abbr: 'Sep', nameKey: 'monthFull09', nameEn: 'September' },
+  { val: '10', abbr: 'Oct', nameKey: 'monthFull10', nameEn: 'October' },
+  { val: '11', abbr: 'Nov', nameKey: 'monthFull11', nameEn: 'November' },
+  { val: '12', abbr: 'Dec', nameKey: 'monthFull12', nameEn: 'December' },
 ];
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -481,7 +481,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 >
                   {MONTHS_LIST.map((m) => (
                     <option key={m.val} value={m.val}>
-                      {m.val} - {locale === 'th' ? `${m.nameEn} (${m.nameTh})` : m.nameEn}
+                      {m.val} - {locale === 'th' ? `${m.nameEn} (${t(m.nameKey)})` : m.nameEn}
                     </option>
                   ))}
                 </select>

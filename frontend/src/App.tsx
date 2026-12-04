@@ -155,9 +155,9 @@ export const App: React.FC = () => {
     setIsRefreshing(true);
     try {
       await triggerDataRefresh();
-      toast.success(t('refreshSuccess') || (locale === 'th' ? 'รีเฟรชข้อมูลพอร์ตล่าสุดเรียบร้อยแล้ว' : 'Portfolio data refreshed'));
-    } catch (e) {
-      toast.error(locale === 'th' ? 'เกิดข้อผิดพลาดในการรีเฟรชข้อมูล' : 'Failed to refresh data');
+      toast.success(t('refreshSuccess'));
+    } catch {
+      toast.error(t('refreshFailed'));
     } finally {
       setTimeout(() => setIsRefreshing(false), 400);
     }
@@ -175,14 +175,14 @@ export const App: React.FC = () => {
     try {
       const res = await triggerNavSync();
       const dateMsg = res.latest_nav_date
-        ? (locale === 'th' ? ` (ข้อมูลล่าสุดถึง ${res.latest_nav_date})` : ` (As of ${res.latest_nav_date})`)
+        ? t('latestNavAsOf', { date: res.latest_nav_date })
         : '';
-      const msg = (t('syncSuccess', { count: res.updated_funds_count }) || `ซิงค์ NAV สำเร็จ (${res.updated_funds_count} กองทุน)`) + dateMsg;
+      const msg = t('syncSuccess', { count: res.updated_funds_count }) + dateMsg;
       toast.success(msg);
       await triggerDataRefresh();
     } catch (e) {
       console.error(e);
-      toast.error(t('syncFailed') || (locale === 'th' ? 'การซิงค์ราคา NAV ขัดข้อง' : 'NAV sync failed'));
+      toast.error(t('syncFailed'));
     } finally {
       setSyncing(false);
     }
@@ -190,11 +190,7 @@ export const App: React.FC = () => {
 
   const handleImportSuccess = (result?: { inserted_count: number; skipped_count: number }) => {
     if (result && result.inserted_count > 0) {
-      toast.success(
-        locale === 'th'
-          ? `นำเข้าข้อมูล ${result.inserted_count} รายการเข้าสู่คิวรอตรวจสอบเรียบร้อยแล้ว กรุณาตรวจสอบความถูกต้อง`
-          : `Queued ${result.inserted_count} transactions for review. Please verify before committing.`
-      );
+      toast.success(t('queuedForReviewCount', { count: result.inserted_count }));
       setIsReviewModalOpen(true);
     }
     triggerDataRefresh();
@@ -408,11 +404,11 @@ export const App: React.FC = () => {
               <button
                 onClick={() => setIsSyncTrackerOpen(true)}
                 className="px-2.5 py-1.5 rounded-xl bg-indigo-500/10 dark:bg-indigo-950/60 border border-indigo-500/40 text-indigo-600 dark:text-indigo-400 text-xs font-semibold flex items-center gap-1.5 cursor-pointer hover:bg-indigo-500/20 transition shadow-xs animate-pulse"
-                title="คลิกเพื่อดูความคืบหน้าการสแกน หรือกดยกเลิก"
+                title={t('emailSyncPillTooltip')}
               >
                 <span className="w-2 h-2 rounded-full bg-indigo-500 animate-ping shrink-0" />
                 <span className="hidden sm:inline">
-                  {locale === 'th' ? 'สแกนเมลอยู่' : 'Syncing'} ({syncProgress.broker || '...'})
+                  {t('emailSyncingPill', { broker: syncProgress.broker || '...' })}
                 </span>
                 <span className="sm:hidden text-[10px]">Syncing</span>
               </button>
@@ -445,7 +441,7 @@ export const App: React.FC = () => {
             <button
               onClick={() => setLocale(locale === 'th' ? 'en' : 'th')}
               className="px-2 py-1.5 rounded-xl text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 transition flex items-center gap-1 cursor-pointer"
-              title="สลับภาษา (TH / EN)"
+              title={t('toggleLanguageTooltip')}
             >
               <Globe className="w-3 h-3 text-indigo-500" />
               <span>{locale.toUpperCase()}</span>
@@ -482,7 +478,7 @@ export const App: React.FC = () => {
             <div className="flex items-center justify-between">
               <div>
                 <h2 className="text-xl font-bold text-slate-900 dark:text-white">
-                  {t('greeting', { name: user?.firstName || user?.username || (locale === 'th' ? 'นักลงทุน' : 'Investor') })}
+                  {t('greeting', { name: user?.firstName || user?.username || t('defaultInvestorName') })}
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400">{t('greetingSubtitle')}</p>
               </div>
@@ -621,7 +617,7 @@ export const App: React.FC = () => {
             onClose={() => setIsAddModalOpen(false)}
             onSuccess={(payload?: any) => {
               triggerDataRefresh();
-              const msg = payload?.message || (locale === 'th' ? 'บันทึกรายการธุรกรรมเรียบร้อยแล้ว' : 'Transaction saved successfully');
+              const msg = payload?.message || t('txSavedDefault');
               toast.success(msg);
             }}
             onOpenReview={() => setIsReviewModalOpen(true)}
@@ -649,7 +645,7 @@ export const App: React.FC = () => {
               setReviewPlatformFilter(chosenPlatform || 'ALL');
               setIsReviewModalOpen(true);
               triggerDataRefresh();
-              toast.info(locale === 'th' ? 'ซิงค์อีเมลเสร็จสิ้น กำลังเปิดหน้าตรวจสอบรายการ' : 'Email sync complete. Opening review...');
+              toast.info(t('emailSyncCompleteOpeningReview'));
             }}
           />
         )}

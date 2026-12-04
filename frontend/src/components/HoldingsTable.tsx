@@ -164,7 +164,7 @@ export const HoldingsTable: React.FC<Props> = ({
   userId = 'default',
   onViewHistory,
 }) => {
-  const { t, locale } = useI18n();
+  const { t } = useI18n();
   const toast = useToast();
   const storageKey = `fund_portfolio_holdings_col_order_${userId}`;
 
@@ -221,7 +221,7 @@ export const HoldingsTable: React.FC<Props> = ({
     } catch {
       // ignore
     }
-    toast.info(locale === 'th' ? 'คืนค่าลำดับคอลัมน์เริ่มต้นแล้ว' : 'Reset column order to default');
+    toast.info(t('columnOrderResetInfo'));
   };
 
   const isCustomOrder = JSON.stringify(columnOrder) !== JSON.stringify(DEFAULT_HOLDINGS_COLUMNS);
@@ -407,7 +407,7 @@ export const HoldingsTable: React.FC<Props> = ({
               <span className="font-bold text-slate-900 dark:text-white block">{h.fund_abbr}</span>
               {h.asset_type === 'STOCK' && (
                 <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-100 dark:bg-amber-950/80 text-amber-800 dark:text-amber-400 border border-amber-300 dark:border-amber-800">
-                  {locale === 'th' ? 'หุ้น' : 'Stock'}
+                  {t('stockBadge')}
                 </span>
               )}
               {h.asset_type === 'PVD' && (
@@ -452,7 +452,7 @@ export const HoldingsTable: React.FC<Props> = ({
                   {`$${parseFloat(h.avg_cost_foreign).toFixed(2)}`}
                 </span>
                 <span className="text-[10px] block text-slate-500 dark:text-slate-400 font-normal">
-                  {`(฿${parseFloat(h.avg_cost).toFixed(2)})`}
+                  {`(${t('thbAmount', { amount: parseFloat(h.avg_cost).toFixed(2) })})`}
                 </span>
               </div>
             ) : (
@@ -478,7 +478,7 @@ export const HoldingsTable: React.FC<Props> = ({
                 </span>
                 {h.exchange_rate && (
                   <span className="text-[10px] block text-slate-500 dark:text-slate-400 font-normal">
-                    {`(฿${(parseFloat(h.price_foreign || h.current_nav) * parseFloat(h.exchange_rate)).toFixed(2)})`}
+                    {`(${t('thbAmount', { amount: (parseFloat(h.price_foreign || h.current_nav) * parseFloat(h.exchange_rate)).toFixed(2) })})`}
                   </span>
                 )}
                 {h.nav_date && (
@@ -584,7 +584,7 @@ export const HoldingsTable: React.FC<Props> = ({
             {t('holdingsTitle')}
           </h3>
           <span className="text-xs text-slate-400 font-mono">
-            ({filteredHoldings.length} {locale === 'th' ? 'รายการ' : 'holdings'})
+            ({t('holdingsCountUnit', { n: filteredHoldings.length })})
           </span>
 
           {isCustomOrder && (
@@ -666,7 +666,7 @@ export const HoldingsTable: React.FC<Props> = ({
             <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
-              placeholder={locale === 'th' ? 'ค้นหากองทุน/สินทรัพย์...' : 'Search asset / fund...'}
+              placeholder={t('searchHoldingsPlaceholder')}
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               className="w-full pl-8 pr-7 py-1.5 rounded-xl text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/30"

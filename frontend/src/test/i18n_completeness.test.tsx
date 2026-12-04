@@ -212,4 +212,51 @@ describe('i18n completeness and consistency suite', () => {
       expect(translations.en[k].length).toBeGreaterThan(0);
     }
   });
+
+  it('repo-wide guard: ensures zero hardcoded Thai characters outside i18n, logFormatter, pdfParser, and tests', () => {
+    const rawModules = import.meta.glob<string>('/src/**/*.{ts,tsx}', {
+      query: '?raw',
+      import: 'default',
+      eager: true,
+    });
+
+    const excludedPrefixes = ['/src/test/'];
+    const excludedFiles = new Set([
+      '/src/lib/i18n.tsx',
+      '/src/lib/logFormatter.ts',
+      '/src/lib/pdfParser.ts',
+    ]);
+
+    const stripComments = (src: string): string => {
+      // Strip /* ... */ block comments (including JSX {/* ... */}) and // ... line comments
+      return src
+        .replace(/\/\*[\s\S]*?\*\//g, '')
+        .replace(/(^|[^:])\/\/.*$/gm, '$1');
+    };
+
+    const violations: { file: string; line: number; text: string }[] = [];
+
+    for (const [filePath, rawSource] of Object.entries(rawModules)) {
+      const normalizedPath = filePath.replace(/\\/g, '/');
+      if (excludedPrefixes.some((p) => normalizedPath.includes(p))) continue;
+      if (excludedFiles.has(normalizedPath)) continue;
+
+      const stripped = stripComments(rawSource);
+      const lines = stripped.split(/\r?\n/);
+      lines.forEach((line, idx) => {
+        if (thaiCharRegex.test(line)) {
+          violations.push({
+            file: normalizedPath,
+            line: idx + 1,
+            text: line.trim(),
+          });
+        }
+      });
+    }
+
+    expect(
+      violations,
+      `Hardcoded Thai characters found in non-i18n source files:\n${JSON.stringify(violations, null, 2)}`
+    ).toEqual([]);
+  });
 });

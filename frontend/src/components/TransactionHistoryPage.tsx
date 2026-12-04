@@ -43,7 +43,7 @@ export const TransactionHistoryPage: React.FC<Props> = ({
   refreshTrigger,
   isPrivacyMode = false,
 }) => {
-  const { t, locale } = useI18n();
+  const { t } = useI18n();
   const toast = useToast();
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [loading, setLoading] = useState(false);
@@ -230,7 +230,7 @@ export const TransactionHistoryPage: React.FC<Props> = ({
     try {
       const idsArray = Array.from(selectedIds);
       const res = await bulkDeleteTransactions(idsArray);
-      const msg = t('bulkDeleteSuccess', { n: res.deleted_count }) || (locale === 'th' ? `ลบรายการธุรกรรม ${res.deleted_count} รายการเรียบร้อยแล้ว` : `Successfully deleted ${res.deleted_count} transactions`);
+      const msg = t('bulkDeleteSuccess', { n: res.deleted_count });
       toast.success(msg);
       setSelectedIds(new Set());
       setShowConfirmModal(false);
@@ -238,7 +238,7 @@ export const TransactionHistoryPage: React.FC<Props> = ({
       onDataChanged();
     } catch (e: any) {
       console.error(e);
-      toast.error(e?.message || (locale === 'th' ? 'เกิดข้อผิดพลาดในการลบรายการ' : 'Failed to delete transactions'));
+      toast.error(e?.message || t('bulkDeleteFailed'));
     } finally {
       setIsDeletingBulk(false);
     }
@@ -259,10 +259,10 @@ export const TransactionHistoryPage: React.FC<Props> = ({
       setSingleDeleteTarget(null);
       await loadData();
       onDataChanged();
-      toast.success(locale === 'th' ? 'ลบรายการธุรกรรมเรียบร้อยแล้ว' : 'Transaction deleted successfully');
+      toast.success(t('txDeletedSuccess'));
     } catch (e: any) {
       console.error(e);
-      toast.error(e?.message || (locale === 'th' ? 'เกิดข้อผิดพลาดในการลบรายการ' : 'Failed to delete transaction'));
+      toast.error(e?.message || t('bulkDeleteFailed'));
     } finally {
       setDeletingSingleId(null);
     }
@@ -308,8 +308,8 @@ export const TransactionHistoryPage: React.FC<Props> = ({
               <span>{t('navHistory')}</span>
             </h1>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              {filteredTransactions.length} {locale === 'th' ? 'รายการที่แสดง' : 'records shown'} (
-              {locale === 'th' ? 'ยอดรวม' : 'Total'}: {isPrivacyMode ? '******' : `${totalFilteredAmount.toLocaleString(undefined, { minimumFractionDigits: 2 })} THB`})
+              {filteredTransactions.length} {t('recordsShownLabel')} (
+              {t('totalShortLabel')}: {isPrivacyMode ? '******' : `${totalFilteredAmount.toLocaleString(undefined, { minimumFractionDigits: 2 })} THB`})
             </p>
           </div>
         </div>
@@ -353,7 +353,7 @@ export const TransactionHistoryPage: React.FC<Props> = ({
             <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
             <input
               type="text"
-              placeholder={locale === 'th' ? 'ค้นหาชื่อย่อกองทุน, รหัส หรือหมายเหตุ...' : 'Search fund code, proj_id or note...'}
+              placeholder={t('searchHistoryPlaceholder')}
               value={searchQuery}
               onChange={e => setSearchQuery(e.target.value)}
               className="w-full pl-10 pr-9 py-2 rounded-xl text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500 transition"
@@ -376,7 +376,7 @@ export const TransactionHistoryPage: React.FC<Props> = ({
               aria-label={t('platformHeader')}
               className="w-full py-2 px-3 rounded-xl text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500 transition cursor-pointer"
             >
-              <option value="ALL">{locale === 'th' ? 'ทุกแพลตฟอร์ม (All Platforms)' : 'All Platforms'}</option>
+              <option value="ALL">{t('allPlatformsOption')}</option>
               <option value="KBANK">KBank (Kasikorn)</option>
               <option value="SCB">SCB (InnovestX)</option>
               <option value="TTB">ttb (Smart Port)</option>
@@ -392,10 +392,10 @@ export const TransactionHistoryPage: React.FC<Props> = ({
               aria-label={t('transType')}
               className="w-full py-2 px-3 rounded-xl text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500 transition cursor-pointer"
             >
-              <option value="ALL">{locale === 'th' ? 'ทุกประเภทธุรกรรม (All Types)' : 'All Types'}</option>
-              <option value="BUY">ซื้อ (BUY)</option>
-              <option value="SELL">ขายคืน (SELL)</option>
-              <option value="DIVIDEND">เงินปันผล (DIVIDEND)</option>
+              <option value="ALL">{t('allTypesOption')}</option>
+              <option value="BUY">{t('buy')}</option>
+              <option value="SELL">{t('sell')}</option>
+              <option value="DIVIDEND">{t('dividend')}</option>
             </select>
           </div>
         </div>
@@ -403,7 +403,7 @@ export const TransactionHistoryPage: React.FC<Props> = ({
         {/* Active Filter Indicators */}
         {(searchQuery || selectedPlatform !== 'ALL' || selectedType !== 'ALL') && (
           <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100 dark:border-slate-800 text-xs">
-            <span className="text-slate-500 dark:text-slate-400 font-medium">{locale === 'th' ? 'ตัวกรองที่ใช้งาน:' : 'Active filters:'}</span>
+            <span className="text-slate-500 dark:text-slate-400 font-medium">{t('activeFiltersLabel')}</span>
             {searchQuery && (
               <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
                 "{searchQuery}"
@@ -436,7 +436,7 @@ export const TransactionHistoryPage: React.FC<Props> = ({
               }}
               className="text-xs text-indigo-600 dark:text-indigo-400 hover:underline font-medium ml-1"
             >
-              {locale === 'th' ? 'ล้างตัวกรองทั้งหมด' : 'Reset all'}
+              {t('resetAllFilters')}
             </button>
           </div>
         )}
@@ -454,7 +454,7 @@ export const TransactionHistoryPage: React.FC<Props> = ({
                 {t('selectedCount', { n: selectedIds.size })}
               </span>
               <span className="text-xs text-indigo-200 ml-2">
-                ({locale === 'th' ? 'ยอดเงินรวม' : 'Total'}: {isPrivacyMode ? '******' : `${selectedTotalAmount.toLocaleString(undefined, { minimumFractionDigits: 2 })} THB`})
+                ({t('totalValueColonLabel')}: {isPrivacyMode ? '******' : `${selectedTotalAmount.toLocaleString(undefined, { minimumFractionDigits: 2 })} THB`})
               </span>
             </div>
           </div>
@@ -464,7 +464,7 @@ export const TransactionHistoryPage: React.FC<Props> = ({
               onClick={() => setSelectedIds(new Set())}
               className="px-3 py-1.5 rounded-xl text-xs font-medium text-indigo-200 hover:text-white hover:bg-indigo-800/60 transition cursor-pointer"
             >
-              {locale === 'th' ? 'ยกเลิกการเลือก' : 'Deselect all'}
+              {t('deselectAllBtn')}
             </button>
             <button
               onClick={() => setShowConfirmModal(true)}
@@ -579,7 +579,7 @@ export const TransactionHistoryPage: React.FC<Props> = ({
                     <p className="font-medium text-slate-600 dark:text-slate-400">{t('noHistory')}</p>
                     <p className="text-xs text-slate-400 dark:text-slate-500 mt-1">
                       {searchQuery || selectedPlatform !== 'ALL' || selectedType !== 'ALL'
-                        ? locale === 'th' ? 'ลองปรับตัวกรองหรือล้างคำค้นหา' : 'Try adjusting your filters or search query'
+                        ? t('adjustFiltersHint')
                         : ''}
                     </p>
                   </td>
@@ -619,7 +619,7 @@ export const TransactionHistoryPage: React.FC<Props> = ({
                             type="button"
                             onClick={() => handleOpenEditModal(item)}
                             className="font-bold text-indigo-600 dark:text-indigo-400 hover:text-indigo-800 dark:hover:text-indigo-300 hover:underline font-mono text-left cursor-pointer transition flex items-center gap-1.5 group"
-                            title={locale === 'th' ? 'กดเพื่อแก้ไขรายละเอียดรายการ' : 'Click to edit transaction'}
+                            title={t('clickToEditTxTooltip')}
                           >
                             <span>{item.fund_abbr || item.proj_id}</span>
                             <Edit2 className="w-3.5 h-3.5 opacity-50 group-hover:opacity-100 transition-opacity text-slate-400 group-hover:text-indigo-500" />
@@ -696,16 +696,30 @@ export const TransactionHistoryPage: React.FC<Props> = ({
                   <td colSpan={5} className="py-3 px-4 text-slate-800 dark:text-slate-100">
                     <div className="flex items-center gap-2">
                       <Calculator className="w-4 h-4 text-indigo-500" />
-                      <span>{locale === 'th' ? `รวมจากรายการที่แสดง (${grandTotalStats.totalCount} รายการ)` : `Total from displayed rows (${grandTotalStats.totalCount} items)`}</span>
+                      <span>{t('totalDisplayedRows', { n: grandTotalStats.totalCount })}</span>
                     </div>
                   </td>
                   <td className="py-3 px-4 text-right font-mono text-slate-500 dark:text-slate-400">-</td>
                   <td className="py-3 px-4 text-right font-mono text-slate-500 dark:text-slate-400">-</td>
                   <td className="py-3 px-4 text-right font-mono text-sm text-slate-900 dark:text-white">
-                    {isPrivacyMode ? '******' : `฿${grandTotalStats.netInvested.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+                    {isPrivacyMode
+                      ? '******'
+                      : t('thbAmount', {
+                          amount: grandTotalStats.netInvested.toLocaleString(undefined, {
+                            minimumFractionDigits: 2,
+                            maximumFractionDigits: 2,
+                          }),
+                        })}
                   </td>
                   <td className="py-3 px-4 text-right font-mono text-xs text-slate-600 dark:text-slate-300 hidden md:table-cell">
-                    {isPrivacyMode ? '******' : `฿${grandTotalStats.totalFee.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+                    {isPrivacyMode
+                      ? '******'
+                      : t('thbAmount', {
+                          amount: grandTotalStats.totalFee.toLocaleString(undefined, {
+                            minimumFractionDigits: 2,
+                            maximumFractionDigits: 2,
+                          }),
+                        })}
                   </td>
                   <td className="py-3 px-4"></td>
                 </tr>
@@ -722,11 +736,11 @@ export const TransactionHistoryPage: React.FC<Props> = ({
             <div className="flex items-center gap-2">
               <Calculator className="w-4 h-4 text-indigo-500" />
               <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                {locale === 'th' ? 'สรุปยอดรวมคำนวณแบบ Real-Time (Grand Total)' : 'Real-Time Summary (Grand Total)'}
+                {t('grandTotalSummaryTitle')}
               </h3>
             </div>
             <span className="text-xs text-slate-500 dark:text-slate-400">
-              {locale === 'th' ? `คำนวณจาก ${grandTotalStats.totalCount} รายการที่กรองอยู่` : `Calculated from ${grandTotalStats.totalCount} filtered rows`}
+              {t('calculatedFromFilteredRows', { n: grandTotalStats.totalCount })}
             </span>
           </div>
 
@@ -734,10 +748,10 @@ export const TransactionHistoryPage: React.FC<Props> = ({
             {/* Total Items */}
             <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700/60">
               <div className="text-[11px] text-slate-500 dark:text-slate-400 mb-1">
-                {locale === 'th' ? 'จำนวนรายการ' : 'Total Records'}
+                {t('totalRecordsLabel')}
               </div>
               <div className="text-lg font-bold font-mono text-slate-900 dark:text-white">
-                {grandTotalStats.totalCount.toLocaleString()} <span className="text-xs font-normal text-slate-500">{locale === 'th' ? 'รายการ' : 'items'}</span>
+                {grandTotalStats.totalCount.toLocaleString()} <span className="text-xs font-normal text-slate-500">{t('recordsUnitWord')}</span>
               </div>
             </div>
 
@@ -745,10 +759,17 @@ export const TransactionHistoryPage: React.FC<Props> = ({
             <div className="p-3 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/50">
               <div className="text-[11px] text-emerald-700 dark:text-emerald-400 mb-1 flex items-center gap-1">
                 <TrendingUp className="w-3 h-3" />
-                <span>{locale === 'th' ? 'ยอดซื้อรวม' : 'Total Buy'}</span>
+                <span>{t('totalBuyLabel')}</span>
               </div>
               <div className="text-lg font-bold font-mono text-emerald-700 dark:text-emerald-400">
-                {isPrivacyMode ? '******' : `฿${grandTotalStats.totalBuy.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+                {isPrivacyMode
+                  ? '******'
+                  : t('thbAmount', {
+                      amount: grandTotalStats.totalBuy.toLocaleString(undefined, {
+                        minimumFractionDigits: 2,
+                        maximumFractionDigits: 2,
+                      }),
+                    })}
               </div>
             </div>
 
@@ -756,30 +777,51 @@ export const TransactionHistoryPage: React.FC<Props> = ({
             <div className="p-3 rounded-xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/50">
               <div className="text-[11px] text-amber-700 dark:text-amber-400 mb-1 flex items-center gap-1">
                 <TrendingDown className="w-3 h-3" />
-                <span>{locale === 'th' ? 'ยอดขายรวม' : 'Total Sell'}</span>
+                <span>{t('totalSellLabel')}</span>
               </div>
               <div className="text-lg font-bold font-mono text-amber-700 dark:text-amber-400">
-                {isPrivacyMode ? '******' : `฿${grandTotalStats.totalSell.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+                {isPrivacyMode
+                  ? '******'
+                  : t('thbAmount', {
+                      amount: grandTotalStats.totalSell.toLocaleString(undefined, {
+                        minimumFractionDigits: 2,
+                        maximumFractionDigits: 2,
+                      }),
+                    })}
               </div>
             </div>
 
             {/* Net Amount */}
             <div className="p-3 rounded-xl bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800/50">
               <div className="text-[11px] text-indigo-700 dark:text-indigo-400 mb-1">
-                {locale === 'th' ? 'ยอดเงินลงทุนสุทธิ' : 'Net Invested'}
+                {t('netInvestedLabel')}
               </div>
               <div className="text-lg font-bold font-mono text-indigo-700 dark:text-indigo-400">
-                {isPrivacyMode ? '******' : `฿${grandTotalStats.netInvested.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+                {isPrivacyMode
+                  ? '******'
+                  : t('thbAmount', {
+                      amount: grandTotalStats.netInvested.toLocaleString(undefined, {
+                        minimumFractionDigits: 2,
+                        maximumFractionDigits: 2,
+                      }),
+                    })}
               </div>
             </div>
 
             {/* Total Fee */}
             <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700/60 col-span-2 sm:col-span-1">
               <div className="text-[11px] text-slate-500 dark:text-slate-400 mb-1">
-                {locale === 'th' ? 'ค่าธรรมเนียมรวม' : 'Total Fees'}
+                {t('totalFeesLabel')}
               </div>
               <div className="text-lg font-bold font-mono text-slate-700 dark:text-slate-300">
-                {isPrivacyMode ? '******' : `฿${grandTotalStats.totalFee.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+                {isPrivacyMode
+                  ? '******'
+                  : t('thbAmount', {
+                      amount: grandTotalStats.totalFee.toLocaleString(undefined, {
+                        minimumFractionDigits: 2,
+                        maximumFractionDigits: 2,
+                      }),
+                    })}
               </div>
             </div>
           </div>
@@ -794,7 +836,7 @@ export const TransactionHistoryPage: React.FC<Props> = ({
           onSuccess={(payload?: any) => {
             loadData();
             onDataChanged();
-            const msg = payload?.message || (locale === 'th' ? 'บันทึกรายการธุรกรรมเรียบร้อยแล้ว' : 'Transaction recorded successfully');
+            const msg = payload?.message || t('txSavedSuccess');
             toast.success(msg);
           }}
         />
@@ -811,7 +853,7 @@ export const TransactionHistoryPage: React.FC<Props> = ({
           onSuccess={(payload?: any) => {
             loadData();
             onDataChanged();
-            const msg = payload?.message || (locale === 'th' ? 'อัพเดตรายการธุรกรรมเรียบร้อยแล้ว' : 'Transaction updated successfully');
+            const msg = payload?.message || t('txUpdatedSuccess');
             toast.success(msg);
           }}
           editTransaction={editingTransaction}
@@ -828,28 +870,26 @@ export const TransactionHistoryPage: React.FC<Props> = ({
               </div>
               <div className="flex-1 min-w-0">
                 <h3 className="text-lg font-bold text-slate-900 dark:text-white">
-                  {locale === 'th' ? 'ยืนยันการลบรายการธุรกรรม' : 'Confirm Transaction Deletion'}
+                  {t('confirmDeleteSingleTitle')}
                 </h3>
                 <p className="text-sm text-slate-500 dark:text-slate-400 mt-2">
-                  {locale === 'th'
-                    ? 'คุณต้องการลบรายการธุรกรรมนี้ออกจากระบบใช่หรือไม่? การกระทำนี้ไม่สามารถย้อนกลับได้'
-                    : 'Are you sure you want to delete this transaction? This action cannot be undone.'}
+                  {t('confirmDeleteSingleDesc')}
                 </p>
                 <div className="mt-3 p-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300 space-y-1.5">
                   <div className="flex justify-between">
-                    <span className="text-slate-400">{locale === 'th' ? 'กองทุน:' : 'Fund:'}</span>
+                    <span className="text-slate-400">{t('fundColonLabel')}</span>
                     <span className="font-bold text-slate-900 dark:text-white">{singleDeleteTarget.fund_abbr || singleDeleteTarget.proj_id}</span>
                   </div>
                   <div className="flex justify-between">
-                    <span className="text-slate-400">{locale === 'th' ? 'วันที่:' : 'Date:'}</span>
+                    <span className="text-slate-400">{t('dateColonLabel')}</span>
                     <span className="font-mono text-slate-900 dark:text-white">{singleDeleteTarget.trans_date}</span>
                   </div>
                   <div className="flex justify-between">
-                    <span className="text-slate-400">{locale === 'th' ? 'จำนวนหน่วย:' : 'Units:'}</span>
+                    <span className="text-slate-400">{t('unitsColonLabel')}</span>
                     <span className="font-mono text-slate-900 dark:text-white">{parseFloat(singleDeleteTarget.units).toFixed(4)}</span>
                   </div>
                   <div className="flex justify-between">
-                    <span className="text-slate-400">{locale === 'th' ? 'มูลค่ารวม:' : 'Total Amount:'}</span>
+                    <span className="text-slate-400">{t('totalAmountColonLabel')}</span>
                     <span className="font-mono font-bold text-slate-900 dark:text-white">{parseFloat(singleDeleteTarget.total_amount).toLocaleString(undefined, { minimumFractionDigits: 2 })} THB</span>
                   </div>
                 </div>
@@ -874,7 +914,7 @@ export const TransactionHistoryPage: React.FC<Props> = ({
                 {deletingSingleId ? (
                   <>
                     <RefreshCw className="w-4 h-4 animate-spin" />
-                    <span>{locale === 'th' ? 'กำลังลบ...' : 'Deleting...'}</span>
+                    <span>{t('deletingLabel')}</span>
                   </>
                 ) : (
                   <>
@@ -898,18 +938,18 @@ export const TransactionHistoryPage: React.FC<Props> = ({
               </div>
               <div>
                 <h3 className="text-lg font-bold text-slate-900 dark:text-white">
-                  {locale === 'th' ? 'ยืนยันการลบรายการที่เลือก' : 'Confirm Bulk Deletion'}
+                  {t('confirmBulkDeleteTitle')}
                 </h3>
                 <p className="text-sm text-slate-500 dark:text-slate-400 mt-2">
                   {t('confirmBulkDelete', { n: selectedIds.size })}
                 </p>
                 <div className="mt-3 p-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300">
                   <div className="flex justify-between py-1">
-                    <span>{locale === 'th' ? 'จำนวนรายการ:' : 'Total Items:'}</span>
+                    <span>{t('totalItemsColonLabel')}</span>
                     <span className="font-bold text-slate-900 dark:text-white">{selectedIds.size}</span>
                   </div>
                   <div className="flex justify-between py-1">
-                    <span>{locale === 'th' ? 'ยอดเงินรวม:' : 'Total Value:'}</span>
+                    <span>{t('totalValueColonLabel2')}</span>
                     <span className="font-bold text-slate-900 dark:text-white">{selectedTotalAmount.toLocaleString(undefined, { minimumFractionDigits: 2 })} THB</span>
                   </div>
                 </div>
@@ -932,7 +972,7 @@ export const TransactionHistoryPage: React.FC<Props> = ({
                 {isDeletingBulk ? (
                   <>
                     <RefreshCw className="w-4 h-4 animate-spin" />
-                    <span>{locale === 'th' ? 'กำลังลบ...' : 'Deleting...'}</span>
+                    <span>{t('deletingLabel')}</span>
                   </>
                 ) : (
                   <>
