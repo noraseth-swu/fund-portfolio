@@ -22,9 +22,17 @@ interface Props {
   onSuccess: (payload?: any) => void;
   onOpenReview?: () => void;
   editTransaction?: any | null;
+  prefillFund?: { proj_id: string; fund_abbr: string; unit_price?: string } | null;
 }
 
-export const TransactionModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, onOpenReview, editTransaction }) => {
+export const TransactionModal: React.FC<Props> = ({
+  isOpen,
+  onClose,
+  onSuccess,
+  onOpenReview,
+  editTransaction,
+  prefillFund,
+}) => {
   const { locale, t } = useI18n();
   const toast = useToast();
   const [entryMode, setEntryMode] = useState<'single' | 'batch'>('single');
@@ -103,6 +111,19 @@ export const TransactionModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, 
           })
           .catch(() => {});
       }
+    } else if (prefillFund) {
+      setEntryMode('single');
+      setPlatform('KBANK');
+      setTransType('BUY');
+      setTransDate(new Date().toISOString().split('T')[0]);
+      setProjId(prefillFund.proj_id);
+      setFundAbbr(prefillFund.fund_abbr);
+      setSearchQuery(prefillFund.fund_abbr);
+      setTotalAmount('');
+      setUnits('');
+      setUnitPrice(prefillFund.unit_price || '');
+      setFee('0');
+      setNote('');
     } else {
       setPlatform('KBANK');
       setTransType('BUY');
@@ -116,7 +137,7 @@ export const TransactionModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, 
       setFee('0');
       setNote('');
     }
-  }, [editTransaction, isOpen]);
+  }, [editTransaction, prefillFund, isOpen]);
 
   // AIMC Standard: truncate units to 4 decimal places
   const truncate4 = (num: number): string => {

@@ -194,10 +194,86 @@ async fn create_tables(pool: &DbPool) -> Result<(), Box<dyn std::error::Error + 
         CREATE INDEX IF NOT EXISTS idx_trans_date ON transactions(trans_date);
         CREATE INDEX IF NOT EXISTS idx_nav_proj_date ON fund_nav_history(proj_id, nav_date);
         CREATE INDEX IF NOT EXISTS idx_nav_proj_date_class ON fund_nav_history(proj_id, nav_date, fund_class_name);
+        CREATE INDEX IF NOT EXISTS idx_nav_proj_class_date ON fund_nav_history(proj_id, fund_class_name, nav_date);
+
+        -- 16. ตาราง Market Intelligence: ข้อมูลเชิงลึกและผลตอบแทนของกองทุนรวม (Slice 37.2)
+        CREATE TABLE IF NOT EXISTS fund_metadata (
+            proj_id              TEXT NOT NULL,
+            fund_class_name      TEXT NOT NULL DEFAULT '',
+            proj_abbr_name       TEXT,
+            amc_short            TEXT,
+            amc_name_th          TEXT,
+            category             TEXT,
+            theme                TEXT,
+            region               TEXT,
+            master_fund_name     TEXT,
+            master_fund_group_id TEXT,
+            master_country       TEXT,
+            fx_policy            TEXT,
+            effective_fx_hedge   TEXT,
+            tax_type             TEXT,
+            style                TEXT,
+            policy_text          TEXT,
+            inception_date       TEXT,
+            risk_level           INTEGER,
+            dividend_policy      TEXT,
+            front_end_fee        REAL,
+            back_end_fee         REAL,
+            mgmt_fee             REAL,
+            total_expense_ratio  REAL,
+            sd_1y                REAL,
+            return_1d            REAL,
+            return_1w            REAL,
+            return_1m            REAL,
+            return_3m            REAL,
+            return_6m            REAL,
+            return_ytd           REAL,
+            return_1y            REAL,
+            return_3y            REAL,
+            return_5y            REAL,
+            benchmark_ytd        REAL,
+            benchmark_1y         REAL,
+            net_asset            REAL,
+            latest_nav           TEXT,
+            latest_nav_date      TEXT,
+            factsheet_url        TEXT,
+            sec_url              TEXT,
+            factsheet_as_of      TEXT,
+            updated_at           DATETIME DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (proj_id, fund_class_name)
+        );
+        CREATE INDEX IF NOT EXISTS idx_fund_metadata_cat ON fund_metadata(category);
+        CREATE INDEX IF NOT EXISTS idx_fund_metadata_amc ON fund_metadata(amc_short);
+        CREATE INDEX IF NOT EXISTS idx_fund_metadata_master_group ON fund_metadata(master_fund_group_id);
+        CREATE INDEX IF NOT EXISTS idx_fund_metadata_theme ON fund_metadata(theme);
+        CREATE INDEX IF NOT EXISTS idx_fund_metadata_region ON fund_metadata(region);
+
+        -- 17. ตารางประวัติการจ่ายเงินปันผลรายกองทุน/คลาส (Slice 37.2)
+        CREATE TABLE IF NOT EXISTS fund_dividends (
+            proj_id           TEXT NOT NULL,
+            fund_class_name   TEXT NOT NULL DEFAULT '',
+            book_close_date   TEXT NOT NULL,
+            payment_date      TEXT,
+            dividend_per_unit REAL NOT NULL,
+            created_at        DATETIME DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (proj_id, fund_class_name, book_close_date)
+        );
+        CREATE INDEX IF NOT EXISTS idx_fund_dividends_proj ON fund_dividends(proj_id, fund_class_name);
         "#,
     )
     .execute(pool)
     .await?;
+
+    // Idempotent migrations for optional fund_metadata columns
+    let _ = sqlx::query("ALTER TABLE fund_metadata ADD COLUMN tax_type TEXT")
+        .execute(pool)
+        .await;
+    let _ = sqlx::query("ALTER TABLE fund_metadata ADD COLUMN latest_nav TEXT")
+        .execute(pool)
+        .await;
+    let _ = sqlx::query("ALTER TABLE fund_metadata ADD COLUMN latest_nav_date TEXT")
+        .execute(pool)
+        .await;
 
     // Migration: เพิ่มคอลัมน์ user_id ถ้ายังไม่มีในฐานข้อมูลเดิม
     let _ = sqlx::query(
@@ -442,12 +518,26 @@ pub async fn seed_default_email_broker_configs(
             let key = b.get("key").and_then(|v| v.as_str()).unwrap_or("");
             let name = b.get("name").and_then(|v| v.as_str()).unwrap_or("");
             let enabled = b.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
-            let sender_emails = serde_json::to_string(b.get("sender_emails").unwrap_or(&serde_json::json!([]))).unwrap_or_default();
-            let subject_includes = serde_json::to_string(b.get("subject_includes").unwrap_or(&serde_json::json!([]))).unwrap_or_default();
-            let subject_excludes = serde_json::to_string(b.get("subject_excludes").unwrap_or(&serde_json::json!([]))).unwrap_or_default();
-            let extraction_type = b.get("extraction_type").and_then(|v| v.as_str()).unwrap_or("PDF_ATTACHMENT");
-            let password_patterns = serde_json::to_string(b.get("password_patterns").unwrap_or(&serde_json::json!([]))).unwrap_or_default();
-            let ai_prompt_variant = b.get("ai_prompt_variant").and_then(|v| v.as_str()).unwrap_or("DEFAULT");
+            let sender_emails =
+                serde_json::to_string(b.get("sender_emails").unwrap_or(&serde_json::json!([])))
+                    .unwrap_or_default();
+            let subject_includes =
+                serde_json::to_string(b.get("subject_includes").unwrap_or(&serde_json::json!([])))
+                    .unwrap_or_default();
+            let subject_excludes =
+                serde_json::to_string(b.get("subject_excludes").unwrap_or(&serde_json::json!([])))
+                    .unwrap_or_default();
+            let extraction_type = b
+                .get("extraction_type")
+                .and_then(|v| v.as_str())
+                .unwrap_or("PDF_ATTACHMENT");
+            let password_patterns =
+                serde_json::to_string(b.get("password_patterns").unwrap_or(&serde_json::json!([])))
+                    .unwrap_or_default();
+            let ai_prompt_variant = b
+                .get("ai_prompt_variant")
+                .and_then(|v| v.as_str())
+                .unwrap_or("DEFAULT");
 
             sqlx::query(
                 r#"

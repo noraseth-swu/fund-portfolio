@@ -6,6 +6,7 @@ use crate::domain::{
 };
 use crate::sec::models::{DailyNavInfo, FundProfile};
 use rust_decimal::Decimal;
+use serde::{Deserialize, Serialize};
 use sqlx::Row;
 use std::collections::HashMap;
 use std::str::FromStr;
@@ -296,7 +297,8 @@ impl Repository {
                 .unwrap_or(Decimal::ZERO);
 
             let fund_abbr = abbr.unwrap_or_else(|| proj_id.clone());
-            map.entry(proj_id.clone()).or_insert_with(|| (fund_abbr.clone(), name_th.clone(), nav, nav_date.clone()));
+            map.entry(proj_id.clone())
+                .or_insert_with(|| (fund_abbr.clone(), name_th.clone(), nav, nav_date.clone()));
             let class_key = format!("{}:{}", proj_id, fund_abbr);
             map.insert(class_key, (fund_abbr, name_th, nav, nav_date));
         }
@@ -317,7 +319,14 @@ impl Repository {
         let upper = abbr.to_uppercase();
         matches!(
             upper.as_str(),
-            "ES-GF" | "TSF" | "SCBCHA" | "SCBS&P500" | "SCBNASDAQ" | "SCBWORLD" | "ES-USBLUECHIP" | "ES-GCORE"
+            "ES-GF"
+                | "TSF"
+                | "SCBCHA"
+                | "SCBS&P500"
+                | "SCBNASDAQ"
+                | "SCBWORLD"
+                | "ES-USBLUECHIP"
+                | "ES-GCORE"
         )
     }
 
@@ -361,7 +370,7 @@ impl Repository {
                OR UPPER(proj_name_en) = UPPER(?1) 
                OR proj_name_th = ?1 
             LIMIT 1
-            "#
+            "#,
         )
         .bind(trimmed)
         .fetch_optional(pool)
@@ -373,7 +382,8 @@ impl Repository {
         // ฟังก์ชันช่วยทำความสะอาดและสร้าง Alphanumeric Key
         fn to_alpha_key(s: &str) -> String {
             let mut upper = s.to_uppercase();
-            for noise in &["กองทุนเปิด", "กองทุนรวม", "กองทุน", "ชนิด", "หน่วยลงทุน"] {
+            for noise in &["กองทุนเปิด", "กองทุนรวม", "กองทุน", "ชนิด", "หน่วยลงทุน"]
+            {
                 upper = upper.replace(noise, "");
             }
             for noise in &["FUND", "FUNDS", "CLASS", "INDEX", "OPEN-ENDED", "MUTUAL"] {
@@ -384,7 +394,8 @@ impl Repository {
 
         fn clean_broker_words(input: &str) -> String {
             let mut s = input.to_string();
-            for noise in &["กองทุนเปิด", "กองทุนรวม", "กองทุน", "ชนิด", "หน่วยลงทุน"] {
+            for noise in &["กองทุนเปิด", "กองทุนรวม", "กองทุน", "ชนิด", "หน่วยลงทุน"]
+            {
                 s = s.replace(noise, " ");
             }
             let upper = s.to_uppercase();
@@ -392,7 +403,10 @@ impl Repository {
                 .split(|c: char| !c.is_alphanumeric() && c != '&' && c != '-')
                 .filter(|w| {
                     let stripped = w.trim_matches(|c: char| !c.is_alphanumeric());
-                    !matches!(stripped, "FUND" | "FUNDS" | "CLASS" | "INDEX" | "OPEN-ENDED" | "MUTUAL" | "")
+                    !matches!(
+                        stripped,
+                        "FUND" | "FUNDS" | "CLASS" | "INDEX" | "OPEN-ENDED" | "MUTUAL" | ""
+                    )
                 })
                 .collect();
             words.join(" ")
@@ -413,7 +427,7 @@ impl Repository {
                OR UPPER(proj_name_en) LIKE ?2
                OR UPPER(proj_abbr_name) LIKE ?2
             LIMIT 100
-            "#
+            "#,
         )
         .bind(format!("%{}%", cleaned_query))
         .bind(format!("%{}%", first_word))
@@ -424,9 +438,15 @@ impl Repository {
 
         for r in &candidate_rows {
             let pid: String = r.get("proj_id");
-            let abbr: String = r.get::<Option<String>, _>("proj_abbr_name").unwrap_or_default();
-            let name_en: String = r.get::<Option<String>, _>("proj_name_en").unwrap_or_default();
-            let name_th: String = r.get::<Option<String>, _>("proj_name_th").unwrap_or_default();
+            let abbr: String = r
+                .get::<Option<String>, _>("proj_abbr_name")
+                .unwrap_or_default();
+            let name_en: String = r
+                .get::<Option<String>, _>("proj_name_en")
+                .unwrap_or_default();
+            let name_th: String = r
+                .get::<Option<String>, _>("proj_name_th")
+                .unwrap_or_default();
 
             let abbr_alpha = to_alpha_key(&abbr);
             let en_alpha = to_alpha_key(&name_en);
@@ -436,13 +456,21 @@ impl Repository {
                 score += 100;
             } else if !en_alpha.is_empty() && query_alpha == en_alpha {
                 score += 90;
-            } else if !abbr_alpha.is_empty() && (query_alpha.starts_with(&abbr_alpha) || abbr_alpha.starts_with(&query_alpha)) {
+            } else if !abbr_alpha.is_empty()
+                && (query_alpha.starts_with(&abbr_alpha) || abbr_alpha.starts_with(&query_alpha))
+            {
                 score += 75;
-            } else if !en_alpha.is_empty() && (query_alpha.contains(&en_alpha) || en_alpha.contains(&query_alpha)) {
+            } else if !en_alpha.is_empty()
+                && (query_alpha.contains(&en_alpha) || en_alpha.contains(&query_alpha))
+            {
                 score += 65;
             } else {
                 for token in cleaned_query.split_whitespace() {
-                    if token.len() >= 3 && (name_en.to_uppercase().contains(token) || abbr.to_uppercase().contains(token) || name_th.contains(token)) {
+                    if token.len() >= 3
+                        && (name_en.to_uppercase().contains(token)
+                            || abbr.to_uppercase().contains(token)
+                            || name_th.contains(token))
+                    {
                         score += 15;
                     }
                 }
@@ -464,22 +492,30 @@ impl Repository {
         }
 
         // 5. หาก candidate LIKE ไม่พบ ให้สแกนตาราง funds ทั้งหมดด้วย key comparison
-        let all_rows = sqlx::query("SELECT proj_id, proj_abbr_name, proj_name_en FROM funds LIMIT 1000")
-            .fetch_all(pool)
-            .await?;
+        let all_rows =
+            sqlx::query("SELECT proj_id, proj_abbr_name, proj_name_en FROM funds LIMIT 1000")
+                .fetch_all(pool)
+                .await?;
 
         for r in all_rows {
             let pid: String = r.get("proj_id");
-            let abbr: String = r.get::<Option<String>, _>("proj_abbr_name").unwrap_or_default();
-            let name_en: String = r.get::<Option<String>, _>("proj_name_en").unwrap_or_default();
+            let abbr: String = r
+                .get::<Option<String>, _>("proj_abbr_name")
+                .unwrap_or_default();
+            let name_en: String = r
+                .get::<Option<String>, _>("proj_name_en")
+                .unwrap_or_default();
 
             let abbr_alpha = to_alpha_key(&abbr);
             let en_alpha = to_alpha_key(&name_en);
 
             if (!abbr_alpha.is_empty() && query_alpha == abbr_alpha)
                 || (!en_alpha.is_empty() && query_alpha == en_alpha)
-                || (!abbr_alpha.is_empty() && (query_alpha.starts_with(&abbr_alpha) || abbr_alpha.starts_with(&query_alpha)))
-                || (!en_alpha.is_empty() && (query_alpha.contains(&en_alpha) || en_alpha.contains(&query_alpha)))
+                || (!abbr_alpha.is_empty()
+                    && (query_alpha.starts_with(&abbr_alpha)
+                        || abbr_alpha.starts_with(&query_alpha)))
+                || (!en_alpha.is_empty()
+                    && (query_alpha.contains(&en_alpha) || en_alpha.contains(&query_alpha)))
             {
                 return Ok(Some(pid));
             }
@@ -548,7 +584,8 @@ impl Repository {
         trans_date: &str,
         unit_price: Decimal,
     ) -> Result<Option<String>, Box<dyn std::error::Error + Send + Sync>> {
-        Self::resolve_share_class_by_price_with_hint(pool, proj_id, trans_date, unit_price, None).await
+        Self::resolve_share_class_by_price_with_hint(pool, proj_id, trans_date, unit_price, None)
+            .await
     }
 
     /// ระบุ Share Class พร้อมการวิเคราะห์ข้อความอ้างอิง (raw statement/broker hint)
@@ -573,7 +610,7 @@ impl Repository {
             SELECT fund_class_name, nav, sell_price, buy_price
             FROM fund_nav_history
             WHERE proj_id = ?1 AND nav_date = ?2
-            "#
+            "#,
         )
         .bind(proj_id)
         .bind(trans_date)
@@ -587,7 +624,9 @@ impl Repository {
             let mut best_match: Option<(String, Decimal)> = None;
 
             for r in &rows {
-                let class_name: String = r.get::<Option<String>, _>("fund_class_name").unwrap_or_default();
+                let class_name: String = r
+                    .get::<Option<String>, _>("fund_class_name")
+                    .unwrap_or_default();
                 let nav_str: Option<String> = r.get("nav");
                 let sell_str: Option<String> = r.get("sell_price");
                 let buy_str: Option<String> = r.get("buy_price");
@@ -629,7 +668,7 @@ impl Repository {
                     FROM fund_nav_history
                     WHERE proj_id = ?1 AND nav_date <= ?2
                     ORDER BY nav_date DESC LIMIT 50
-                    "#
+                    "#,
                 )
                 .bind(proj_id)
                 .bind(trans_date)
@@ -638,7 +677,9 @@ impl Repository {
 
                 let mut prev_best: Option<(String, Decimal)> = None;
                 for r in &prev_rows {
-                    let class_name: String = r.get::<Option<String>, _>("fund_class_name").unwrap_or_default();
+                    let class_name: String = r
+                        .get::<Option<String>, _>("fund_class_name")
+                        .unwrap_or_default();
                     let nav_str: Option<String> = r.get("nav");
                     let sell_str: Option<String> = r.get("sell_price");
                     let buy_str: Option<String> = r.get("buy_price");
@@ -679,7 +720,8 @@ impl Repository {
         for r in &rows {
             if let Some(c) = r.get::<Option<String>, _>("fund_class_name") {
                 let trimmed = c.trim().to_string();
-                if !trimmed.is_empty() && trimmed != "main" && !candidate_classes.contains(&trimmed) {
+                if !trimmed.is_empty() && trimmed != "main" && !candidate_classes.contains(&trimmed)
+                {
                     candidate_classes.push(trimmed);
                 }
             }
@@ -762,10 +804,11 @@ impl Repository {
         }
 
         // Base proj_abbr_name from funds
-        if let Ok(Some(row)) = sqlx::query("SELECT proj_abbr_name FROM funds WHERE proj_id = ?1 LIMIT 1")
-            .bind(proj_id)
-            .fetch_optional(pool)
-            .await
+        if let Ok(Some(row)) =
+            sqlx::query("SELECT proj_abbr_name FROM funds WHERE proj_id = ?1 LIMIT 1")
+                .bind(proj_id)
+                .fetch_optional(pool)
+                .await
         {
             let abbr: Option<String> = row.get("proj_abbr_name");
             if let Some(a) = abbr {
@@ -798,7 +841,15 @@ impl Repository {
         let mut resolved_fund_abbr = tx.fund_abbr.clone();
         if Self::is_bare_fund_name(tx.fund_abbr.as_deref(), &resolved_proj_id) {
             let hint = tx.note.as_deref().or(tx.fund_abbr.as_deref());
-            if let Ok(Some(class_name)) = Self::resolve_share_class_by_price_with_hint(pool, &resolved_proj_id, &tx.trans_date, tx.unit_price, hint).await {
+            if let Ok(Some(class_name)) = Self::resolve_share_class_by_price_with_hint(
+                pool,
+                &resolved_proj_id,
+                &tx.trans_date,
+                tx.unit_price,
+                hint,
+            )
+            .await
+            {
                 resolved_fund_abbr = Some(class_name);
             }
         }
@@ -872,7 +923,15 @@ impl Repository {
             let mut resolved_fund_abbr = tx.fund_abbr.clone();
             if Self::is_bare_fund_name(tx.fund_abbr.as_deref(), &resolved_proj_id) {
                 let hint = tx.note.as_deref().or(tx.fund_abbr.as_deref());
-                if let Ok(Some(class_name)) = Self::resolve_share_class_by_price_with_hint(pool, &resolved_proj_id, &tx.trans_date, tx.unit_price, hint).await {
+                if let Ok(Some(class_name)) = Self::resolve_share_class_by_price_with_hint(
+                    pool,
+                    &resolved_proj_id,
+                    &tx.trans_date,
+                    tx.unit_price,
+                    hint,
+                )
+                .await
+                {
                     resolved_fund_abbr = Some(class_name);
                 }
             }
@@ -1258,11 +1317,12 @@ impl Repository {
             return Ok(true);
         }
 
-        let res_stock = sqlx::query("DELETE FROM stock_transactions WHERE id = ?1 AND user_id = ?2")
-            .bind(id)
-            .bind(user_id)
-            .execute(pool)
-            .await?;
+        let res_stock =
+            sqlx::query("DELETE FROM stock_transactions WHERE id = ?1 AND user_id = ?2")
+                .bind(id)
+                .bind(user_id)
+                .execute(pool)
+                .await?;
 
         Ok(res_stock.rows_affected() > 0)
     }
@@ -1288,11 +1348,12 @@ impl Repository {
             if res.rows_affected() > 0 {
                 total_deleted += res.rows_affected();
             } else {
-                let res_stock = sqlx::query("DELETE FROM stock_transactions WHERE id = ?1 AND user_id = ?2")
-                    .bind(id)
-                    .bind(user_id)
-                    .execute(&mut *tx)
-                    .await?;
+                let res_stock =
+                    sqlx::query("DELETE FROM stock_transactions WHERE id = ?1 AND user_id = ?2")
+                        .bind(id)
+                        .bind(user_id)
+                        .execute(&mut *tx)
+                        .await?;
                 total_deleted += res_stock.rows_affected();
             }
         }
@@ -1447,11 +1508,12 @@ impl Repository {
             "SELECT proj_id FROM fund_aliases WHERE alias = ?1 OR canonical_abbr = ?1
              UNION
              SELECT proj_id FROM funds WHERE UPPER(proj_abbr_name) = UPPER(?1) OR proj_id = ?1
-             LIMIT 1"
+             LIMIT 1",
         )
         .bind(trimmed_id)
         .fetch_optional(pool)
-        .await {
+        .await
+        {
             row.get::<String, _>("proj_id")
         } else {
             trimmed_id.to_string()
@@ -1554,17 +1616,19 @@ impl Repository {
         proj_id: &str,
         month: &str,
         fund_abbr: Option<&str>,
-    ) -> Result<std::collections::HashMap<String, String>, Box<dyn std::error::Error + Send + Sync>> {
+    ) -> Result<std::collections::HashMap<String, String>, Box<dyn std::error::Error + Send + Sync>>
+    {
         let trimmed_id = proj_id.trim();
         let target_proj_id = if let Ok(Some(row)) = sqlx::query(
             "SELECT proj_id FROM fund_aliases WHERE alias = ?1 OR canonical_abbr = ?1
              UNION
              SELECT proj_id FROM funds WHERE UPPER(proj_abbr_name) = UPPER(?1) OR proj_id = ?1
-             LIMIT 1"
+             LIMIT 1",
         )
         .bind(trimmed_id)
         .fetch_optional(pool)
-        .await {
+        .await
+        {
             row.get::<String, _>("proj_id")
         } else {
             trimmed_id.to_string()
@@ -1656,7 +1720,9 @@ impl Repository {
         for r in rows {
             res.push(FundSuggestion {
                 proj_id: r.get("proj_id"),
-                fund_abbr: r.get::<Option<String>, _>("proj_abbr_name").unwrap_or_default(),
+                fund_abbr: r
+                    .get::<Option<String>, _>("proj_abbr_name")
+                    .unwrap_or_default(),
                 fund_name_th: r.get("proj_name_th"),
                 fund_name_en: r.get("proj_name_en"),
                 last_nav: r.get("last_nav"),
@@ -1699,7 +1765,9 @@ impl Repository {
             let proj_id: Option<String> = r.get("proj_id");
 
             let suggestions = if proj_id.is_none() || match_conf == "NONE" {
-                Self::get_fund_suggestions(pool, &raw_fund, 3).await.unwrap_or_default()
+                Self::get_fund_suggestions(pool, &raw_fund, 3)
+                    .await
+                    .unwrap_or_default()
             } else {
                 Vec::new()
             };
@@ -1741,8 +1809,14 @@ impl Repository {
         p: &crate::domain::CreatePendingPayload,
     ) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
         let id = uuid::Uuid::new_v4().to_string();
-        let sync_batch_id = p.sync_batch_id.clone().unwrap_or_else(|| "manual".to_string());
-        let source_file = p.source_file.clone().unwrap_or_else(|| "MANUAL_ENTRY".to_string());
+        let sync_batch_id = p
+            .sync_batch_id
+            .clone()
+            .unwrap_or_else(|| "manual".to_string());
+        let source_file = p
+            .source_file
+            .clone()
+            .unwrap_or_else(|| "MANUAL_ENTRY".to_string());
         let total = p.total_amount.unwrap_or_else(|| p.units * p.unit_price);
         let fee = p.fee.unwrap_or(Decimal::ZERO);
         let match_confidence = if p.proj_id.is_some() { "EXACT" } else { "NONE" };
@@ -1789,14 +1863,24 @@ impl Repository {
 
         for p in batch {
             let id = uuid::Uuid::new_v4().to_string();
-            let sync_batch_id = p.sync_batch_id.clone().unwrap_or_else(|| "universal_import".to_string());
-            let source_file = p.source_file.clone().unwrap_or_else(|| "STATEMENT_IMPORT".to_string());
+            let sync_batch_id = p
+                .sync_batch_id
+                .clone()
+                .unwrap_or_else(|| "universal_import".to_string());
+            let source_file = p
+                .source_file
+                .clone()
+                .unwrap_or_else(|| "STATEMENT_IMPORT".to_string());
             let total = p.total_amount.unwrap_or_else(|| p.units * p.unit_price);
             let fee = p.fee.unwrap_or(Decimal::ZERO);
 
             let mut resolved_proj_id = p.proj_id.clone();
             let mut resolved_fund_abbr = p.fund_abbr.clone();
-            let mut match_confidence = if resolved_proj_id.is_some() { "EXACT" } else { "NONE" };
+            let mut match_confidence = if resolved_proj_id.is_some() {
+                "EXACT"
+            } else {
+                "NONE"
+            };
 
             if resolved_proj_id.is_none() {
                 let candidate = p.fund_abbr.as_deref().unwrap_or(&p.raw_fund_name);
@@ -1835,7 +1919,15 @@ impl Repository {
             if let Some(ref pid) = resolved_proj_id {
                 if Self::is_bare_fund_name(resolved_fund_abbr.as_deref(), pid) {
                     let hint = p.raw_fund_name.as_str();
-                    if let Ok(Some(class_name)) = Self::resolve_share_class_by_price_with_hint(pool, pid, &p.trans_date, p.unit_price, Some(hint)).await {
+                    if let Ok(Some(class_name)) = Self::resolve_share_class_by_price_with_hint(
+                        pool,
+                        pid,
+                        &p.trans_date,
+                        p.unit_price,
+                        Some(hint),
+                    )
+                    .await
+                    {
                         resolved_fund_abbr = Some(class_name);
                     }
                 }
@@ -1900,14 +1992,32 @@ impl Repository {
         let fund_abbr = patch.fund_abbr.clone().or_else(|| row.get("fund_abbr"));
         let fund_name_th = patch.fund_name_th.clone();
         let fund_name_en = patch.fund_name_en.clone();
-        let trans_type = patch.trans_type.clone().unwrap_or_else(|| row.get("trans_type"));
-        let trans_date = patch.trans_date.clone().unwrap_or_else(|| row.get("trans_date"));
-        let platform = patch.platform.clone().unwrap_or_else(|| row.get("platform"));
+        let trans_type = patch
+            .trans_type
+            .clone()
+            .unwrap_or_else(|| row.get("trans_type"));
+        let trans_date = patch
+            .trans_date
+            .clone()
+            .unwrap_or_else(|| row.get("trans_date"));
+        let platform = patch
+            .platform
+            .clone()
+            .unwrap_or_else(|| row.get("platform"));
         let note = patch.note.clone().or_else(|| row.get("note"));
 
-        let units_str = patch.units.map(|u| u.to_string()).unwrap_or_else(|| row.get("units"));
-        let price_str = patch.unit_price.map(|p| p.to_string()).unwrap_or_else(|| row.get("unit_price"));
-        let fee_str = patch.fee.map(|f| f.to_string()).unwrap_or_else(|| row.get("fee"));
+        let units_str = patch
+            .units
+            .map(|u| u.to_string())
+            .unwrap_or_else(|| row.get("units"));
+        let price_str = patch
+            .unit_price
+            .map(|p| p.to_string())
+            .unwrap_or_else(|| row.get("unit_price"));
+        let fee_str = patch
+            .fee
+            .map(|f| f.to_string())
+            .unwrap_or_else(|| row.get("fee"));
 
         let total_str = if let Some(tot) = patch.total_amount {
             tot.to_string()
@@ -1987,11 +2097,12 @@ impl Repository {
         }
         let mut count = 0;
         for id in ids {
-            let res = sqlx::query("DELETE FROM pending_transactions WHERE id = ?1 AND user_id = ?2")
-                .bind(id)
-                .bind(user_id)
-                .execute(pool)
-                .await?;
+            let res =
+                sqlx::query("DELETE FROM pending_transactions WHERE id = ?1 AND user_id = ?2")
+                    .bind(id)
+                    .bind(user_id)
+                    .execute(pool)
+                    .await?;
             count += res.rows_affected();
         }
         Ok(count)
@@ -2037,8 +2148,8 @@ impl Repository {
                 let fee_str: String = r.get("fee");
                 let note: Option<String> = r.get("note");
 
-                let proj_id = proj_id_opt
-                    .unwrap_or_else(|| fund_abbr_opt.clone().unwrap_or(raw_fund));
+                let proj_id =
+                    proj_id_opt.unwrap_or_else(|| fund_abbr_opt.clone().unwrap_or(raw_fund));
                 let fund_abbr = fund_abbr_opt.unwrap_or_else(|| proj_id.clone());
 
                 let units = Decimal::from_str(&units_str).unwrap_or(Decimal::ZERO);
@@ -2130,25 +2241,25 @@ impl Repository {
             .await
             .unwrap_or(0);
 
-        let broker_rows: Vec<(String, i64)> = sqlx::query_as(
-            "SELECT broker, COUNT(*) FROM processed_emails GROUP BY broker"
-        )
-        .fetch_all(pool)
-        .await
-        .unwrap_or_default();
+        let broker_rows: Vec<(String, i64)> =
+            sqlx::query_as("SELECT broker, COUNT(*) FROM processed_emails GROUP BY broker")
+                .fetch_all(pool)
+                .await
+                .unwrap_or_default();
 
         let mut by_broker = serde_json::Map::new();
         for (broker, count) in broker_rows {
             by_broker.insert(broker, serde_json::json!(count));
         }
 
-        let total_attachments: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM processed_attachments")
-            .fetch_one(pool)
-            .await
-            .unwrap_or(0);
+        let total_attachments: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM processed_attachments")
+                .fetch_one(pool)
+                .await
+                .unwrap_or(0);
 
         let pending_count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM pending_transactions WHERE user_id = ?1 AND status = 'PENDING'"
+            "SELECT COUNT(*) FROM pending_transactions WHERE user_id = ?1 AND status = 'PENDING'",
         )
         .bind(user_id)
         .fetch_one(pool)
@@ -2175,10 +2286,11 @@ impl Repository {
 
         let deleted_emails = match broker {
             Some(b) if !b.is_empty() && b.to_uppercase() != "ALL" => {
-                let res = sqlx::query("DELETE FROM processed_emails WHERE UPPER(broker) = UPPER(?1)")
-                    .bind(b)
-                    .execute(&mut *tx)
-                    .await?;
+                let res =
+                    sqlx::query("DELETE FROM processed_emails WHERE UPPER(broker) = UPPER(?1)")
+                        .bind(b)
+                        .execute(&mut *tx)
+                        .await?;
                 res.rows_affected()
             }
             _ => {
@@ -2286,7 +2398,8 @@ impl Repository {
     /// ดึงรายการ Master Broker Configs สำหรับการซิงค์อีเมล
     pub async fn get_email_broker_configs(
         pool: &DbPool,
-    ) -> Result<Vec<crate::db::schema::EmailBrokerConfig>, Box<dyn std::error::Error + Send + Sync>> {
+    ) -> Result<Vec<crate::db::schema::EmailBrokerConfig>, Box<dyn std::error::Error + Send + Sync>>
+    {
         let rows = sqlx::query(
             r#"
             SELECT broker_key, name, enabled, sender_emails, subject_includes, subject_excludes,
@@ -2374,8 +2487,11 @@ impl Repository {
     /// รีเซ็ต Broker Configs กลับเป็นค่าตั้งต้นจาก Template JSON
     pub async fn reset_email_broker_configs(
         pool: &DbPool,
-    ) -> Result<Vec<crate::db::schema::EmailBrokerConfig>, Box<dyn std::error::Error + Send + Sync>> {
-        sqlx::query("DELETE FROM email_broker_configs").execute(pool).await?;
+    ) -> Result<Vec<crate::db::schema::EmailBrokerConfig>, Box<dyn std::error::Error + Send + Sync>>
+    {
+        sqlx::query("DELETE FROM email_broker_configs")
+            .execute(pool)
+            .await?;
         crate::db::seed_default_email_broker_configs(pool).await?;
         Self::get_email_broker_configs(pool).await
     }
@@ -2429,7 +2545,8 @@ impl Repository {
     pub async fn get_last_scheduled_sync_log(
         pool: &DbPool,
         job_name: &str,
-    ) -> Result<Option<crate::db::schema::ScheduledSyncLog>, Box<dyn std::error::Error + Send + Sync>> {
+    ) -> Result<Option<crate::db::schema::ScheduledSyncLog>, Box<dyn std::error::Error + Send + Sync>>
+    {
         let log = sqlx::query_as::<_, crate::db::schema::ScheduledSyncLog>(
             r#"
             SELECT id, job_name, triggered_at, completed_at, status, updated_funds_count, error_summary
@@ -2466,6 +2583,999 @@ impl Repository {
         .await?;
         Ok(count > 0)
     }
+
+    /// Query Market Explorer funds with filters, sorting, facets, user-scoped holdings, and concentration alerts.
+    pub async fn get_market_funds(
+        pool: &DbPool,
+        user_id: &str,
+        params: &MarketFundsQueryParams,
+    ) -> Result<MarketFundsResponse, Box<dyn std::error::Error + Send + Sync>> {
+        // 1. Resolve user's currently held proj_ids and class/abbr identifiers
+        let held_rows = sqlx::query(
+            r#"
+            SELECT t.proj_id, COALESCE(t.fund_abbr, '') AS fund_abbr,
+                   SUM(CASE WHEN UPPER(t.trans_type) = 'BUY' THEN CAST(t.units AS REAL)
+                            WHEN UPPER(t.trans_type) = 'SELL' THEN -CAST(t.units AS REAL)
+                            ELSE 0.0 END) AS net_units
+            FROM transactions t
+            WHERE t.user_id = ?1
+            GROUP BY t.proj_id, COALESCE(t.fund_abbr, '')
+            HAVING net_units > 0.0001
+            "#,
+        )
+        .bind(user_id)
+        .fetch_all(pool)
+        .await?;
+
+        let mut held_proj_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut held_abbr_keys: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
+        for r in &held_rows {
+            let pid: String = r.get("proj_id");
+            let abbr: String = r.get("fund_abbr");
+            if !pid.trim().is_empty() {
+                held_proj_ids.insert(pid.trim().to_string());
+            }
+            if !abbr.trim().is_empty() {
+                held_abbr_keys.insert(abbr.trim().to_uppercase());
+            }
+        }
+
+        // Resolve aliases for held fund_abbrs so proj_id matching works seamlessly
+        if !held_abbr_keys.is_empty() {
+            for abbr in held_abbr_keys.clone() {
+                if let Ok(Some(pid)) = sqlx::query_scalar::<_, String>(
+                    "SELECT proj_id FROM fund_aliases WHERE UPPER(alias) = ?1 OR UPPER(canonical_abbr) = ?1 LIMIT 1",
+                )
+                .bind(&abbr)
+                .fetch_optional(pool)
+                .await
+                {
+                    held_proj_ids.insert(pid);
+                }
+            }
+        }
+
+        // 2. Compute Concentration Alerts across user's held funds sharing a Master Fund
+        let mut concentration_alerts: Vec<ConcentrationAlert> = Vec::new();
+        if !held_proj_ids.is_empty() {
+            let mut alert_qb = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+                r#"
+                SELECT m.proj_id,
+                       COALESCE(NULLIF(m.proj_abbr_name, ''), m.proj_id) AS abbr,
+                       m.master_fund_group_id,
+                       COALESCE(NULLIF(m.master_fund_name, ''), m.master_fund_group_id) AS master_name
+                FROM fund_metadata m
+                WHERE m.master_fund_group_id IS NOT NULL
+                  AND m.master_fund_group_id != ''
+                  AND m.proj_id IN (
+                "#,
+            );
+            let mut sep = alert_qb.separated(", ");
+            for pid in &held_proj_ids {
+                sep.push_bind(pid);
+            }
+            sep.push_unseparated(") GROUP BY m.proj_id, m.master_fund_group_id");
+
+            let alert_rows = alert_qb.build().fetch_all(pool).await.unwrap_or_default();
+            let mut by_group: std::collections::BTreeMap<String, (String, Vec<(String, String)>)> =
+                std::collections::BTreeMap::new();
+            for r in alert_rows {
+                let gid: String = r.get("master_fund_group_id");
+                let mname: String = r.get("master_name");
+                let pid: String = r.get("proj_id");
+                let abbr: String = r.get("abbr");
+                let entry = by_group.entry(gid).or_insert_with(|| (mname, Vec::new()));
+                if !entry.1.iter().any(|(p, _)| p == &pid) {
+                    entry.1.push((pid, abbr));
+                }
+            }
+            for (gid, (mname, funds_vec)) in by_group {
+                if funds_vec.len() >= 2 {
+                    let mut held_funds: Vec<String> =
+                        funds_vec.into_iter().map(|(_, a)| a).collect();
+                    held_funds.sort();
+                    concentration_alerts.push(ConcentrationAlert {
+                        master_fund_group_id: gid,
+                        master_fund_name: mname,
+                        held_funds,
+                    });
+                }
+            }
+        }
+
+        // 3. Build shared filter clause helper
+        fn append_filters(
+            qb: &mut sqlx::QueryBuilder<sqlx::Sqlite>,
+            params: &MarketFundsQueryParams,
+            held_proj_ids: &std::collections::HashSet<String>,
+        ) {
+            if let Some(q_raw) = params.q.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                let pat = format!("%{q_raw}%");
+                qb.push(" AND (m.proj_id LIKE ");
+                qb.push_bind(pat.clone());
+                qb.push(" OR m.proj_abbr_name LIKE ");
+                qb.push_bind(pat.clone());
+                qb.push(" OR m.fund_class_name LIKE ");
+                qb.push_bind(pat.clone());
+                qb.push(" OR f.proj_name_th LIKE ");
+                qb.push_bind(pat.clone());
+                qb.push(" OR f.proj_name_en LIKE ");
+                qb.push_bind(pat.clone());
+                qb.push(" OR m.master_fund_name LIKE ");
+                qb.push_bind(pat);
+                qb.push(")");
+            }
+
+            if let Some(cat) = params
+                .category
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("ALL"))
+            {
+                qb.push(" AND m.category = ");
+                qb.push_bind(cat.to_string());
+            }
+
+            if let Some(theme) = params
+                .theme
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("ALL"))
+            {
+                qb.push(" AND m.theme = ");
+                qb.push_bind(theme.to_string());
+            }
+
+            if let Some(region) = params
+                .region
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("ALL"))
+            {
+                qb.push(" AND m.region = ");
+                qb.push_bind(region.to_string());
+            }
+
+            if let Some(amc) = params
+                .amc
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("ALL"))
+            {
+                qb.push(" AND m.amc_short = ");
+                qb.push_bind(amc.to_string());
+            }
+
+            if let Some(fx) = params
+                .fx_hedge
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("ALL"))
+            {
+                match fx.to_uppercase().as_str() {
+                    "HEDGED" => {
+                        qb.push(" AND UPPER(COALESCE(m.effective_fx_hedge, '')) = 'HEDGED'");
+                    }
+                    "UNHEDGED" => {
+                        qb.push(" AND UPPER(COALESCE(m.effective_fx_hedge, '')) = 'UNHEDGED'");
+                    }
+                    other => {
+                        qb.push(" AND UPPER(COALESCE(m.effective_fx_hedge, '')) = ");
+                        qb.push_bind(other.to_string());
+                    }
+                }
+            }
+
+            if let Some(tax) = params
+                .tax_type
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("ALL"))
+            {
+                match tax.to_uppercase().as_str() {
+                    "SSF" => {
+                        qb.push(" AND (UPPER(COALESCE(m.tax_type, '')) = 'SSF' OR UPPER(m.fund_class_name) LIKE '%SSF%' OR UPPER(COALESCE(m.proj_abbr_name, '')) LIKE '%SSF%')");
+                    }
+                    "RMF" => {
+                        qb.push(" AND (UPPER(COALESCE(m.tax_type, '')) = 'RMF' OR UPPER(m.fund_class_name) LIKE '%RMF%' OR UPPER(COALESCE(m.proj_abbr_name, '')) LIKE '%RMF%')");
+                    }
+                    "THAIESG" => {
+                        qb.push(" AND (UPPER(COALESCE(m.tax_type, '')) LIKE '%THAIESG%' OR UPPER(m.fund_class_name) LIKE '%THAIESG%' OR UPPER(COALESCE(m.proj_abbr_name, '')) LIKE '%THAIESG%')");
+                    }
+                    other => {
+                        qb.push(" AND UPPER(COALESCE(m.tax_type, '')) = ");
+                        qb.push_bind(other.to_string());
+                    }
+                }
+            }
+
+            if params.dividend_only.unwrap_or(false) {
+                qb.push(
+                    " AND (LOWER(COALESCE(m.dividend_policy, '')) IN ('pay', 'y', 'yes') OR EXISTS (SELECT 1 FROM fund_dividends d WHERE d.proj_id = m.proj_id AND (d.fund_class_name = m.fund_class_name OR d.fund_class_name = '' OR m.fund_class_name = 'main')))",
+                );
+            }
+
+            if params.held_only.unwrap_or(false) {
+                if held_proj_ids.is_empty() {
+                    qb.push(" AND 1 = 0");
+                } else {
+                    qb.push(" AND m.proj_id IN (");
+                    let mut sep = qb.separated(", ");
+                    for pid in held_proj_ids {
+                        sep.push_bind(pid.clone());
+                    }
+                    sep.push_unseparated(")");
+                }
+            }
+        }
+
+        // 4. Total count
+        let mut count_qb = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+            r#"
+            SELECT COUNT(*)
+            FROM fund_metadata m
+            LEFT JOIN funds f ON f.proj_id = m.proj_id
+            WHERE 1 = 1
+            "#,
+        );
+        append_filters(&mut count_qb, params, &held_proj_ids);
+        let total_i64: i64 = count_qb.build_query_scalar().fetch_one(pool).await?;
+        let total = total_i64.max(0) as usize;
+
+        // 5. Paginated items
+        let page = params.page.unwrap_or(1).max(1);
+        let page_size = params.page_size.unwrap_or(50).clamp(1, 100);
+        let offset = (page - 1) * page_size;
+
+        let sort_col = match params.sort_by.as_deref().map(str::trim) {
+            Some("latest_nav" | "nav") => {
+                "CAST(COALESCE(NULLIF(m.latest_nav, ''), f.last_nav, '0') AS REAL)"
+            }
+            Some("fund_class_name") => "m.fund_class_name",
+            Some("amc_short") => "COALESCE(m.amc_short, '')",
+            Some("return_1d") => "COALESCE(m.return_1d, -999999.0)",
+            Some("return_1m") => "COALESCE(m.return_1m, -999999.0)",
+            Some("return_ytd") => "COALESCE(m.return_ytd, -999999.0)",
+            Some("return_1y") => "COALESCE(m.return_1y, -999999.0)",
+            Some("net_asset") => "COALESCE(m.net_asset, -1.0)",
+            Some("total_expense_ratio" | "ter") => "COALESCE(m.total_expense_ratio, 999999.0)",
+            Some("risk_level") => "COALESCE(m.risk_level, 0)",
+            _ => "COALESCE(m.net_asset, -1.0)",
+        };
+        let sort_dir = match params.sort_dir.as_deref().map(str::trim) {
+            Some(d) if d.eq_ignore_ascii_case("asc") => "ASC",
+            _ => "DESC",
+        };
+
+        let mut list_qb = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+            r#"
+            SELECT m.proj_id,
+                   m.fund_class_name,
+                   m.proj_abbr_name,
+                   f.proj_name_th,
+                   f.proj_name_en,
+                   m.amc_short,
+                   m.category,
+                   m.theme,
+                   m.region,
+                   m.master_fund_name,
+                   m.master_fund_group_id,
+                   m.fx_policy,
+                   m.effective_fx_hedge,
+                   m.tax_type,
+                   m.risk_level,
+                   COALESCE(NULLIF(m.latest_nav, ''), f.last_nav) AS latest_nav,
+                   COALESCE(NULLIF(m.latest_nav_date, ''), f.last_nav_date) AS latest_nav_date,
+                   m.net_asset,
+                   m.total_expense_ratio,
+                   m.return_1d,
+                   m.return_1m,
+                   m.return_ytd,
+                   m.return_1y,
+                   (LOWER(COALESCE(m.dividend_policy, '')) IN ('pay', 'y', 'yes')
+                    OR EXISTS (
+                        SELECT 1 FROM fund_dividends d
+                        WHERE d.proj_id = m.proj_id
+                          AND (d.fund_class_name = m.fund_class_name OR d.fund_class_name = '' OR m.fund_class_name = 'main')
+                    )) AS has_dividend,
+                   m.factsheet_url
+            FROM fund_metadata m
+            LEFT JOIN funds f ON f.proj_id = m.proj_id
+            WHERE 1 = 1
+            "#,
+        );
+        append_filters(&mut list_qb, params, &held_proj_ids);
+        list_qb.push(format!(
+            " ORDER BY {sort_col} {sort_dir}, m.proj_abbr_name ASC, m.fund_class_name ASC LIMIT "
+        ));
+        list_qb.push_bind(page_size as i64);
+        list_qb.push(" OFFSET ");
+        list_qb.push_bind(offset as i64);
+
+        let rows = list_qb.build().fetch_all(pool).await?;
+        let mut items = Vec::with_capacity(rows.len());
+        for r in rows {
+            let proj_id: String = r.get("proj_id");
+            let fund_class_name: String = r.get("fund_class_name");
+            let proj_abbr_name: Option<String> = r.get("proj_abbr_name");
+            let has_div_int: i64 = r.get("has_dividend");
+
+            let is_held = held_proj_ids.contains(&proj_id)
+                || proj_abbr_name
+                    .as_deref()
+                    .is_some_and(|a| held_abbr_keys.contains(&a.to_uppercase()))
+                || held_abbr_keys.contains(&fund_class_name.to_uppercase());
+
+            items.push(MarketFundItem {
+                proj_id,
+                fund_class_name,
+                proj_abbr_name,
+                proj_name_th: r.get("proj_name_th"),
+                proj_name_en: r.get("proj_name_en"),
+                amc_short: r.get("amc_short"),
+                category: r.get("category"),
+                theme: r.get("theme"),
+                region: r.get("region"),
+                master_fund_name: r.get("master_fund_name"),
+                master_fund_group_id: r.get("master_fund_group_id"),
+                fx_policy: r.get("fx_policy"),
+                effective_fx_hedge: r.get("effective_fx_hedge"),
+                tax_type: r.get("tax_type"),
+                risk_level: r.get("risk_level"),
+                latest_nav: r.get("latest_nav"),
+                latest_nav_date: r.get("latest_nav_date"),
+                net_asset: r.get("net_asset"),
+                total_expense_ratio: r.get("total_expense_ratio"),
+                return_1d: r.get("return_1d"),
+                return_1m: r.get("return_1m"),
+                return_ytd: r.get("return_ytd"),
+                return_1y: r.get("return_1y"),
+                has_dividend: has_div_int != 0,
+                factsheet_url: r.get("factsheet_url"),
+                is_held_by_user: is_held,
+            });
+        }
+
+        // 6. Facets
+        let categories: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT category FROM fund_metadata WHERE category IS NOT NULL AND category != '' ORDER BY category ASC",
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default();
+
+        let themes: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT theme FROM fund_metadata WHERE theme IS NOT NULL AND theme != '' ORDER BY theme ASC",
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default();
+
+        let regions: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT region FROM fund_metadata WHERE region IS NOT NULL AND region != '' ORDER BY region ASC",
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default();
+
+        let amcs: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT amc_short FROM fund_metadata WHERE amc_short IS NOT NULL AND amc_short != '' ORDER BY amc_short ASC",
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default();
+
+        // 7. Last market sync timestamp
+        let last_market_sync = sqlx::query_scalar::<_, Option<String>>(
+            r#"
+            SELECT COALESCE(completed_at, triggered_at)
+            FROM scheduled_sync_logs
+            WHERE job_name = 'MARKET_SNAPSHOT_SYNC' AND status = 'SUCCESS'
+            ORDER BY id DESC
+            LIMIT 1
+            "#,
+        )
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()
+        .flatten();
+
+        Ok(MarketFundsResponse {
+            items,
+            total,
+            page,
+            page_size,
+            facets: MarketFacets {
+                categories,
+                themes,
+                regions,
+                amcs,
+            },
+            concentration_alerts,
+            last_market_sync,
+        })
+    }
+
+    /// Fetch full details, share classes, Total Return NAV history, dividends,
+    /// Master Fund peers, and user holding summary for a single `proj_id`.
+    pub async fn get_market_fund_detail(
+        pool: &DbPool,
+        user_id: &str,
+        proj_id: &str,
+        class_filter: Option<&str>,
+        range: Option<&str>,
+    ) -> Result<Option<MarketFundDetailResponse>, Box<dyn std::error::Error + Send + Sync>> {
+        let meta_rows = sqlx::query(
+            r#"
+            SELECT m.proj_id,
+                   m.fund_class_name,
+                   COALESCE(NULLIF(m.proj_abbr_name, ''), f.proj_abbr_name) AS proj_abbr_name,
+                   f.proj_name_th,
+                   f.proj_name_en,
+                   m.amc_short,
+                   m.amc_name_th,
+                   m.category,
+                   m.theme,
+                   m.region,
+                   m.master_fund_name,
+                   m.master_fund_group_id,
+                   m.master_country,
+                   m.fx_policy,
+                   m.effective_fx_hedge,
+                   m.tax_type,
+                   m.style,
+                   COALESCE(NULLIF(m.policy_text, ''), f.policy_desc) AS policy_text,
+                   m.inception_date,
+                   m.risk_level,
+                   m.dividend_policy,
+                   m.front_end_fee,
+                   m.back_end_fee,
+                   m.mgmt_fee,
+                   m.total_expense_ratio,
+                   m.sd_1y,
+                   m.return_1d,
+                   m.return_1w,
+                   m.return_1m,
+                   m.return_3m,
+                   m.return_6m,
+                   m.return_ytd,
+                   m.return_1y,
+                   m.return_3y,
+                   m.return_5y,
+                   m.benchmark_ytd,
+                   m.benchmark_1y,
+                   m.net_asset,
+                   COALESCE(NULLIF(m.latest_nav, ''), f.last_nav) AS latest_nav,
+                   COALESCE(NULLIF(m.latest_nav_date, ''), f.last_nav_date) AS latest_nav_date,
+                   m.factsheet_url,
+                   m.sec_url,
+                   m.factsheet_as_of
+            FROM fund_metadata m
+            LEFT JOIN funds f ON f.proj_id = m.proj_id
+            WHERE m.proj_id = ?1
+            ORDER BY m.net_asset DESC NULLS LAST, m.fund_class_name ASC
+            "#,
+        )
+        .bind(proj_id)
+        .fetch_all(pool)
+        .await?;
+
+        let mut classes_full: Vec<MarketFundFullInfo> = meta_rows
+            .into_iter()
+            .map(|r| MarketFundFullInfo {
+                proj_id: r.get("proj_id"),
+                fund_class_name: r.get("fund_class_name"),
+                proj_abbr_name: r.get("proj_abbr_name"),
+                proj_name_th: r.get("proj_name_th"),
+                proj_name_en: r.get("proj_name_en"),
+                amc_short: r.get("amc_short"),
+                amc_name_th: r.get("amc_name_th"),
+                category: r.get("category"),
+                theme: r.get("theme"),
+                region: r.get("region"),
+                master_fund_name: r.get("master_fund_name"),
+                master_fund_group_id: r.get("master_fund_group_id"),
+                master_country: r.get("master_country"),
+                fx_policy: r.get("fx_policy"),
+                effective_fx_hedge: r.get("effective_fx_hedge"),
+                tax_type: r.get("tax_type"),
+                style: r.get("style"),
+                policy_text: r.get("policy_text"),
+                inception_date: r.get("inception_date"),
+                risk_level: r.get("risk_level"),
+                dividend_policy: r.get("dividend_policy"),
+                front_end_fee: r.get("front_end_fee"),
+                back_end_fee: r.get("back_end_fee"),
+                mgmt_fee: r.get("mgmt_fee"),
+                total_expense_ratio: r.get("total_expense_ratio"),
+                sd_1y: r.get("sd_1y"),
+                return_1d: r.get("return_1d"),
+                return_1w: r.get("return_1w"),
+                return_1m: r.get("return_1m"),
+                return_3m: r.get("return_3m"),
+                return_6m: r.get("return_6m"),
+                return_ytd: r.get("return_ytd"),
+                return_1y: r.get("return_1y"),
+                return_3y: r.get("return_3y"),
+                return_5y: r.get("return_5y"),
+                benchmark_ytd: r.get("benchmark_ytd"),
+                benchmark_1y: r.get("benchmark_1y"),
+                net_asset: r.get("net_asset"),
+                latest_nav: r.get("latest_nav"),
+                latest_nav_date: r.get("latest_nav_date"),
+                factsheet_url: r.get("factsheet_url"),
+                sec_url: r.get("sec_url"),
+                factsheet_as_of: r.get("factsheet_as_of"),
+            })
+            .collect();
+
+        if classes_full.is_empty() {
+            // Fallback to `funds` table if metadata hasn't been synced yet
+            let fund_row = sqlx::query(
+                r#"
+                SELECT proj_id, proj_abbr_name, proj_name_th, proj_name_en,
+                       COALESCE(fund_class_name, 'main') AS fund_class_name,
+                       policy_desc, last_nav, last_nav_date
+                FROM funds
+                WHERE proj_id = ?1
+                LIMIT 1
+                "#,
+            )
+            .bind(proj_id)
+            .fetch_optional(pool)
+            .await?;
+
+            let Some(fr) = fund_row else {
+                return Ok(None);
+            };
+            classes_full.push(MarketFundFullInfo {
+                proj_id: fr.get("proj_id"),
+                fund_class_name: fr.get("fund_class_name"),
+                proj_abbr_name: fr.get("proj_abbr_name"),
+                proj_name_th: fr.get("proj_name_th"),
+                proj_name_en: fr.get("proj_name_en"),
+                amc_short: None,
+                amc_name_th: None,
+                category: None,
+                theme: None,
+                region: None,
+                master_fund_name: None,
+                master_fund_group_id: None,
+                master_country: None,
+                fx_policy: None,
+                effective_fx_hedge: None,
+                tax_type: None,
+                style: None,
+                policy_text: fr.get("policy_desc"),
+                inception_date: None,
+                risk_level: None,
+                dividend_policy: None,
+                front_end_fee: None,
+                back_end_fee: None,
+                mgmt_fee: None,
+                total_expense_ratio: None,
+                sd_1y: None,
+                return_1d: None,
+                return_1w: None,
+                return_1m: None,
+                return_3m: None,
+                return_6m: None,
+                return_ytd: None,
+                return_1y: None,
+                return_3y: None,
+                return_5y: None,
+                benchmark_ytd: None,
+                benchmark_1y: None,
+                net_asset: None,
+                latest_nav: fr.get("last_nav"),
+                latest_nav_date: fr.get("last_nav_date"),
+                factsheet_url: None,
+                sec_url: None,
+                factsheet_as_of: None,
+            });
+        }
+
+        let class_names: Vec<String> = classes_full
+            .iter()
+            .map(|c| c.fund_class_name.clone())
+            .collect();
+        let selected_fund = if let Some(req_cls) =
+            class_filter.map(str::trim).filter(|s| !s.is_empty())
+        {
+            if let Some(matched) = crate::sync::market::fuzzy_match_class(req_cls, &class_names) {
+                classes_full
+                    .iter()
+                    .find(|c| &c.fund_class_name == matched)
+                    .cloned()
+                    .unwrap_or_else(|| classes_full[0].clone())
+            } else {
+                classes_full[0].clone()
+            }
+        } else {
+            classes_full[0].clone()
+        };
+
+        let share_classes: Vec<MarketShareClassSummary> = classes_full
+            .iter()
+            .map(|c| MarketShareClassSummary {
+                fund_class_name: c.fund_class_name.clone(),
+                latest_nav: c.latest_nav.clone(),
+                latest_nav_date: c.latest_nav_date.clone(),
+                ter: c.total_expense_ratio,
+                return_1y: c.return_1y,
+                effective_fx_hedge: c.effective_fx_hedge.clone(),
+                tax_type: c.tax_type.clone(),
+            })
+            .collect();
+
+        // Determine matching fund_class_name in fund_nav_history
+        let nav_classes: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT fund_class_name FROM fund_nav_history WHERE proj_id = ?1",
+        )
+        .bind(proj_id)
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default();
+
+        let target_nav_class =
+            crate::sync::market::fuzzy_match_class(&selected_fund.fund_class_name, &nav_classes)
+                .cloned()
+                .or_else(|| {
+                    nav_classes
+                        .iter()
+                        .find(|c| c.is_empty() || c.eq_ignore_ascii_case("main"))
+                        .cloned()
+                })
+                .or_else(|| nav_classes.first().cloned())
+                .unwrap_or_default();
+
+        let today_ict = crate::cron::DailyNavScheduler::now_ict().date_naive();
+        let range_cutoff = crate::sync::market::range_start_date(range.unwrap_or("1Y"), today_ict);
+
+        let nav_rows_raw = if let Some(cutoff) = range_cutoff {
+            sqlx::query(
+                r#"
+                SELECT nav_date, CAST(nav AS REAL) AS nav_val
+                FROM fund_nav_history
+                WHERE proj_id = ?1 AND fund_class_name = ?2 AND nav_date >= ?3 AND CAST(nav AS REAL) > 0
+                ORDER BY nav_date ASC
+                "#,
+            )
+            .bind(proj_id)
+            .bind(&target_nav_class)
+            .bind(cutoff)
+            .fetch_all(pool)
+            .await?
+        } else {
+            sqlx::query(
+                r#"
+                SELECT nav_date, CAST(nav AS REAL) AS nav_val
+                FROM fund_nav_history
+                WHERE proj_id = ?1 AND fund_class_name = ?2 AND CAST(nav AS REAL) > 0
+                ORDER BY nav_date ASC
+                "#,
+            )
+            .bind(proj_id)
+            .bind(&target_nav_class)
+            .fetch_all(pool)
+            .await?
+        };
+
+        let nav_pairs: Vec<(String, f64)> = nav_rows_raw
+            .into_iter()
+            .map(|r| (r.get::<String, _>("nav_date"), r.get::<f64, _>("nav_val")))
+            .collect();
+
+        // Fetch dividends for this project (filtered by selected class when multiple classes exist)
+        let div_rows = sqlx::query(
+            r#"
+            SELECT fund_class_name, book_close_date, payment_date, dividend_per_unit
+            FROM fund_dividends
+            WHERE proj_id = ?1
+            ORDER BY book_close_date DESC
+            "#,
+        )
+        .bind(proj_id)
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default();
+
+        let all_dividends: Vec<MarketDividendItem> = div_rows
+            .into_iter()
+            .map(|r| MarketDividendItem {
+                fund_class_name: r.get("fund_class_name"),
+                book_close_date: r.get("book_close_date"),
+                payment_date: r.get("payment_date"),
+                dividend_per_unit: r.get("dividend_per_unit"),
+            })
+            .collect();
+
+        let class_norm = crate::sync::market::norm_class_name(&selected_fund.fund_class_name);
+        let matching_divs: Vec<(String, f64)> = all_dividends
+            .iter()
+            .filter(|d| {
+                let d_norm = crate::sync::market::norm_class_name(&d.fund_class_name);
+                d.fund_class_name.is_empty()
+                    || d.fund_class_name.eq_ignore_ascii_case("main")
+                    || selected_fund.fund_class_name.eq_ignore_ascii_case("main")
+                    || d_norm == class_norm
+                    || class_norm.is_empty()
+            })
+            .map(|d| (d.book_close_date.clone(), d.dividend_per_unit))
+            .collect();
+
+        let nav_history =
+            crate::sync::market::compute_total_return_series(&nav_pairs, &matching_divs);
+
+        // Fetch Master Fund Peers (other proj_ids sharing same non-empty master_fund_group_id)
+        let master_fund_peers = if let Some(group_id) = selected_fund
+            .master_fund_group_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let peer_rows = sqlx::query(
+                r#"
+                SELECT m.proj_id, m.proj_abbr_name, m.fund_class_name, m.amc_short,
+                       m.total_expense_ratio, m.return_1y, m.effective_fx_hedge,
+                       COALESCE(NULLIF(m.latest_nav, ''), f.last_nav) AS latest_nav
+                FROM fund_metadata m
+                LEFT JOIN funds f ON f.proj_id = m.proj_id
+                WHERE m.master_fund_group_id = ?1 AND m.proj_id != ?2
+                ORDER BY COALESCE(m.return_1y, -999999.0) DESC, m.total_expense_ratio ASC NULLS LAST
+                LIMIT 30
+                "#,
+            )
+            .bind(group_id)
+            .bind(proj_id)
+            .fetch_all(pool)
+            .await
+            .unwrap_or_default();
+
+            peer_rows
+                .into_iter()
+                .map(|r| MarketMasterPeer {
+                    proj_id: r.get("proj_id"),
+                    proj_abbr_name: r.get("proj_abbr_name"),
+                    fund_class_name: r.get("fund_class_name"),
+                    amc_short: r.get("amc_short"),
+                    ter: r.get("total_expense_ratio"),
+                    return_1y: r.get("return_1y"),
+                    effective_fx_hedge: r.get("effective_fx_hedge"),
+                    latest_nav: r.get("latest_nav"),
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+        // Compute user_holding for this fund scoped to user_id
+        let user_holding_row = sqlx::query(
+            r#"
+            SELECT
+                SUM(CASE WHEN UPPER(trans_type) = 'BUY' THEN CAST(units AS REAL)
+                         WHEN UPPER(trans_type) = 'SELL' THEN -CAST(units AS REAL)
+                         ELSE 0.0 END) AS net_units,
+                SUM(CASE WHEN UPPER(trans_type) = 'BUY' THEN CAST(total_amount AS REAL)
+                         ELSE 0.0 END) AS total_buy_amount,
+                SUM(CASE WHEN UPPER(trans_type) = 'BUY' THEN CAST(units AS REAL)
+                         ELSE 0.0 END) AS total_buy_units
+            FROM transactions
+            WHERE user_id = ?1 AND proj_id = ?2
+            "#,
+        )
+        .bind(user_id)
+        .bind(proj_id)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten();
+
+        let user_holding = user_holding_row.and_then(|r| {
+            let net_units: Option<f64> = r.get("net_units");
+            let total_buy_amount: Option<f64> = r.get("total_buy_amount");
+            let total_buy_units: Option<f64> = r.get("total_buy_units");
+            let units = net_units.unwrap_or(0.0);
+            if units <= 0.0001 {
+                return None;
+            }
+            let avg_cost = match (total_buy_amount, total_buy_units) {
+                (Some(amt), Some(u)) if u > 0.0 => amt / u,
+                _ => 0.0,
+            };
+            let latest_nav_num = selected_fund
+                .latest_nav
+                .as_deref()
+                .and_then(|s| s.parse::<f64>().ok())
+                .or_else(|| nav_history.last().map(|p| p.nav))
+                .unwrap_or(avg_cost);
+            let mkt_val = units * latest_nav_num;
+            Some(MarketUserHolding {
+                units: format!("{units:.4}"),
+                avg_cost: format!("{avg_cost:.4}"),
+                market_value_thb: format!("{mkt_val:.2}"),
+            })
+        });
+
+        Ok(Some(MarketFundDetailResponse {
+            fund: selected_fund,
+            share_classes,
+            nav_history,
+            dividends: all_dividends,
+            master_fund_peers,
+            user_holding,
+        }))
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct MarketFundsQueryParams {
+    pub q: Option<String>,
+    pub category: Option<String>,
+    pub theme: Option<String>,
+    pub region: Option<String>,
+    pub amc: Option<String>,
+    pub fx_hedge: Option<String>,
+    pub tax_type: Option<String>,
+    pub dividend_only: Option<bool>,
+    pub held_only: Option<bool>,
+    pub sort_by: Option<String>,
+    pub sort_dir: Option<String>,
+    pub page: Option<usize>,
+    pub page_size: Option<usize>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MarketFundItem {
+    pub proj_id: String,
+    pub fund_class_name: String,
+    pub proj_abbr_name: Option<String>,
+    pub proj_name_th: Option<String>,
+    pub proj_name_en: Option<String>,
+    pub amc_short: Option<String>,
+    pub category: Option<String>,
+    pub theme: Option<String>,
+    pub region: Option<String>,
+    pub master_fund_name: Option<String>,
+    pub master_fund_group_id: Option<String>,
+    pub fx_policy: Option<String>,
+    pub effective_fx_hedge: Option<String>,
+    pub tax_type: Option<String>,
+    pub risk_level: Option<i64>,
+    pub latest_nav: Option<String>,
+    pub latest_nav_date: Option<String>,
+    pub net_asset: Option<f64>,
+    pub total_expense_ratio: Option<f64>,
+    pub return_1d: Option<f64>,
+    pub return_1m: Option<f64>,
+    pub return_ytd: Option<f64>,
+    pub return_1y: Option<f64>,
+    pub has_dividend: bool,
+    pub factsheet_url: Option<String>,
+    pub is_held_by_user: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MarketFacets {
+    pub categories: Vec<String>,
+    pub themes: Vec<String>,
+    pub regions: Vec<String>,
+    pub amcs: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConcentrationAlert {
+    pub master_fund_group_id: String,
+    pub master_fund_name: String,
+    pub held_funds: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MarketFundsResponse {
+    pub items: Vec<MarketFundItem>,
+    pub total: usize,
+    pub page: usize,
+    pub page_size: usize,
+    pub facets: MarketFacets,
+    pub concentration_alerts: Vec<ConcentrationAlert>,
+    pub last_market_sync: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MarketFundFullInfo {
+    pub proj_id: String,
+    pub fund_class_name: String,
+    pub proj_abbr_name: Option<String>,
+    pub proj_name_th: Option<String>,
+    pub proj_name_en: Option<String>,
+    pub amc_short: Option<String>,
+    pub amc_name_th: Option<String>,
+    pub category: Option<String>,
+    pub theme: Option<String>,
+    pub region: Option<String>,
+    pub master_fund_name: Option<String>,
+    pub master_fund_group_id: Option<String>,
+    pub master_country: Option<String>,
+    pub fx_policy: Option<String>,
+    pub effective_fx_hedge: Option<String>,
+    pub tax_type: Option<String>,
+    pub style: Option<String>,
+    pub policy_text: Option<String>,
+    pub inception_date: Option<String>,
+    pub risk_level: Option<i64>,
+    pub dividend_policy: Option<String>,
+    pub front_end_fee: Option<f64>,
+    pub back_end_fee: Option<f64>,
+    pub mgmt_fee: Option<f64>,
+    pub total_expense_ratio: Option<f64>,
+    pub sd_1y: Option<f64>,
+    pub return_1d: Option<f64>,
+    pub return_1w: Option<f64>,
+    pub return_1m: Option<f64>,
+    pub return_3m: Option<f64>,
+    pub return_6m: Option<f64>,
+    pub return_ytd: Option<f64>,
+    pub return_1y: Option<f64>,
+    pub return_3y: Option<f64>,
+    pub return_5y: Option<f64>,
+    pub benchmark_ytd: Option<f64>,
+    pub benchmark_1y: Option<f64>,
+    pub net_asset: Option<f64>,
+    pub latest_nav: Option<String>,
+    pub latest_nav_date: Option<String>,
+    pub factsheet_url: Option<String>,
+    pub sec_url: Option<String>,
+    pub factsheet_as_of: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MarketShareClassSummary {
+    pub fund_class_name: String,
+    pub latest_nav: Option<String>,
+    pub latest_nav_date: Option<String>,
+    pub ter: Option<f64>,
+    pub return_1y: Option<f64>,
+    pub effective_fx_hedge: Option<String>,
+    pub tax_type: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MarketDividendItem {
+    pub fund_class_name: String,
+    pub book_close_date: String,
+    pub payment_date: Option<String>,
+    pub dividend_per_unit: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MarketMasterPeer {
+    pub proj_id: String,
+    pub proj_abbr_name: Option<String>,
+    pub fund_class_name: String,
+    pub amc_short: Option<String>,
+    pub ter: Option<f64>,
+    pub return_1y: Option<f64>,
+    pub effective_fx_hedge: Option<String>,
+    pub latest_nav: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MarketUserHolding {
+    pub units: String,
+    pub avg_cost: String,
+    pub market_value_thb: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MarketFundDetailResponse {
+    pub fund: MarketFundFullInfo,
+    pub share_classes: Vec<MarketShareClassSummary>,
+    pub nav_history: Vec<crate::sync::market::TotalReturnPoint>,
+    pub dividends: Vec<MarketDividendItem>,
+    pub master_fund_peers: Vec<MarketMasterPeer>,
+    pub user_holding: Option<MarketUserHolding>,
 }
 
 #[cfg(test)]
@@ -2643,7 +3753,10 @@ mod tests {
         // 1. Initial seeded configs should exist
         let configs = Repository::get_email_broker_configs(&pool).await.unwrap();
         assert!(!configs.is_empty(), "Seeded configs must not be empty");
-        let ttb = configs.iter().find(|b| b.key == "TTB").expect("TTB config exists");
+        let ttb = configs
+            .iter()
+            .find(|b| b.key == "TTB")
+            .expect("TTB config exists");
         assert!(ttb.enabled);
         assert_eq!(ttb.sender_emails[0], "estatement@eservice.ttbbank.com");
 
@@ -2655,7 +3768,9 @@ mod tests {
                 b.sender_emails.push("custom@ttbbank.com".to_string());
             }
         }
-        Repository::update_email_broker_configs(&pool, &modified).await.unwrap();
+        Repository::update_email_broker_configs(&pool, &modified)
+            .await
+            .unwrap();
 
         let updated = Repository::get_email_broker_configs(&pool).await.unwrap();
         let ttb_updated = updated.iter().find(|b| b.key == "TTB").unwrap();
@@ -2714,28 +3829,205 @@ mod tests {
             .unwrap();
 
         // 2. Test get_nav_dates_for_month with fund_abbr = "tsp4-explorer"
-        let month_dates = Repository::get_nav_dates_for_month(&pool, proj_id, "2023-11", Some("tsp4-explorer"))
-            .await
-            .unwrap();
-        assert_eq!(month_dates.len(), 2, "Must find both dates for 'main' class fallback when fund_abbr is passed");
+        let month_dates =
+            Repository::get_nav_dates_for_month(&pool, proj_id, "2023-11", Some("tsp4-explorer"))
+                .await
+                .unwrap();
+        assert_eq!(
+            month_dates.len(),
+            2,
+            "Must find both dates for 'main' class fallback when fund_abbr is passed"
+        );
         assert_eq!(month_dates.get("2023-11-02").unwrap(), "11.9540");
         assert_eq!(month_dates.get("2023-11-30").unwrap(), "12.0018");
 
         // 3. Test get_nav_by_date on exact date
-        let nav_res = Repository::get_nav_by_date(&pool, proj_id, "2023-11-30", Some("tsp4-explorer"))
-            .await
-            .unwrap()
-            .expect("Must resolve NAV on 2023-11-30");
+        let nav_res =
+            Repository::get_nav_by_date(&pool, proj_id, "2023-11-30", Some("tsp4-explorer"))
+                .await
+                .unwrap()
+                .expect("Must resolve NAV on 2023-11-30");
         assert_eq!(nav_res.nav, dec!(12.0018));
         assert!(nav_res.is_exact_date);
 
         // 4. Test get_nav_by_date on weekend/holiday date (nearest past date)
-        let nav_past = Repository::get_nav_by_date(&pool, proj_id, "2023-11-05", Some("tsp4-explorer"))
-            .await
-            .unwrap()
-            .expect("Must resolve nearest past NAV on 2023-11-02");
+        let nav_past =
+            Repository::get_nav_by_date(&pool, proj_id, "2023-11-05", Some("tsp4-explorer"))
+                .await
+                .unwrap()
+                .expect("Must resolve nearest past NAV on 2023-11-02");
         assert_eq!(nav_past.nav, dec!(11.9540));
         assert_eq!(nav_past.nav_date, "2023-11-02");
         assert!(!nav_past.is_exact_date);
+    }
+
+    #[tokio::test]
+    async fn test_market_funds_filtering_concentration_alerts_and_peers() {
+        let pool = init_db("sqlite::memory:").await.unwrap();
+
+        sqlx::query(
+            r#"
+            INSERT INTO funds (proj_id, proj_abbr_name, proj_name_th, proj_name_en, fund_status, last_nav, last_nav_date)
+            VALUES
+                ('M0311_2564', 'SCBNDQ', 'กองทุนเปิดไทยพาณิชย์ หุ้นยูเอส เอ็นดีคิว', 'SCB US Equity NDQ', 'Registered', '15.2500', '2026-12-03'),
+                ('M0123_2560', 'KFNDQ', 'กองทุนเปิดกรุงศรี นาสแดค', 'Krungsri Nasdaq 100', 'Registered', '12.1000', '2026-12-03'),
+                ('M0000_2552', 'KF-HIDIV', 'กองทุนเปิดกรุงศรีปันผล', 'Krungsri High Dividend', 'Registered', '7.0500', '2026-12-03')
+            "#,
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        sqlx::query(
+            r#"
+            INSERT INTO fund_metadata (
+                proj_id, fund_class_name, proj_abbr_name, amc_short, category, theme, region,
+                master_fund_name, master_fund_group_id, effective_fx_hedge, tax_type, risk_level,
+                dividend_policy, total_expense_ratio, return_1y, net_asset, latest_nav, latest_nav_date
+            ) VALUES
+                ('M0311_2564', 'SCBNDQ(E)', 'SCBNDQ', 'SCBAM', 'Equity', 'Tech', 'US', 'Invesco QQQ Trust', 'invesco qqq trust', 'Unhedged', NULL, 6, 'No', 0.95, 24.5, 2500000000.0, '15.2500', '2026-12-03'),
+                ('M0123_2560', 'KFNDQ-A', 'KFNDQ', 'Krungsri', 'Equity', 'Tech', 'US', 'Invesco QQQ Trust', 'invesco qqq trust', 'Hedged', 'SSF', 6, 'No', 1.15, 22.1, 1200000000.0, '12.1000', '2026-12-03'),
+                ('M0000_2552', 'HIDIV-D', 'KF-HIDIV', 'Krungsri', 'Equity', 'Dividend', 'Thailand', '', NULL, '', NULL, 6, 'Pay', 2.26, 18.0, 2000000000.0, '7.0500', '2026-12-03')
+            "#,
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        sqlx::query(
+            r#"
+            INSERT INTO fund_dividends (proj_id, fund_class_name, book_close_date, payment_date, dividend_per_unit)
+            VALUES ('M0000_2552', 'HIDIV-D', '2026-02-12', '2026-02-25', 0.22)
+            "#,
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        sqlx::query(
+            r#"
+            INSERT INTO transactions (id, user_id, proj_id, fund_abbr, platform, trans_type, trans_date, units, unit_price, total_amount)
+            VALUES
+                ('t1', 'user_a', 'M0311_2564', 'SCBNDQ(E)', 'SCB', 'BUY', '2026-01-10', '100.0', '14.0', '1400.0'),
+                ('t2', 'user_a', 'M0123_2560', 'KFNDQ-A', 'BAY', 'BUY', '2026-02-10', '50.0', '11.0', '550.0'),
+                ('t3', 'user_b', 'M0000_2552', 'HIDIV-D', 'BAY', 'BUY', '2026-03-01', '200.0', '7.0', '1400.0')
+            "#,
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        // Filter by theme = Tech + fx_hedge = UNHEDGED for user_a
+        let res = Repository::get_market_funds(
+            &pool,
+            "user_a",
+            &MarketFundsQueryParams {
+                theme: Some("Tech".to_string()),
+                fx_hedge: Some("UNHEDGED".to_string()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(res.total, 1);
+        assert_eq!(res.items[0].proj_id, "M0311_2564");
+        assert!(res.items[0].is_held_by_user);
+
+        // user_a holds 2 funds sharing master_fund_group_id "invesco qqq trust" -> concentration alert!
+        assert_eq!(res.concentration_alerts.len(), 1);
+        assert_eq!(
+            res.concentration_alerts[0].master_fund_group_id,
+            "invesco qqq trust"
+        );
+        assert_eq!(
+            res.concentration_alerts[0].held_funds,
+            vec!["KFNDQ".to_string(), "SCBNDQ".to_string()]
+        );
+
+        // user_b only holds HIDIV-D -> 0 concentration alerts
+        let res_b = Repository::get_market_funds(
+            &pool,
+            "user_b",
+            &MarketFundsQueryParams {
+                dividend_only: Some(true),
+                held_only: Some(true),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(res_b.total, 1);
+        assert_eq!(res_b.items[0].proj_id, "M0000_2552");
+        assert!(res_b.concentration_alerts.is_empty());
+
+        // Detail endpoint for M0311_2564 must include M0123_2560 as master_fund_peer and user_a holding
+        let detail = Repository::get_market_fund_detail(&pool, "user_a", "M0311_2564", None, None)
+            .await
+            .unwrap()
+            .expect("detail must exist");
+        assert_eq!(detail.master_fund_peers.len(), 1);
+        assert_eq!(detail.master_fund_peers[0].proj_id, "M0123_2560");
+        assert!(detail.user_holding.is_some());
+        assert_eq!(detail.user_holding.unwrap().units, "100.0000");
+
+        // Sorting assertions for total_expense_ratio, latest_nav, fund_class_name, and amc_short
+        let by_ter = Repository::get_market_funds(
+            &pool,
+            "user_a",
+            &MarketFundsQueryParams {
+                sort_by: Some("total_expense_ratio".to_string()),
+                sort_dir: Some("asc".to_string()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            by_ter
+                .items
+                .iter()
+                .map(|i| i.fund_class_name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["SCBNDQ(E)", "KFNDQ-A", "HIDIV-D"]
+        );
+
+        let by_nav_desc = Repository::get_market_funds(
+            &pool,
+            "user_a",
+            &MarketFundsQueryParams {
+                sort_by: Some("latest_nav".to_string()),
+                sort_dir: Some("desc".to_string()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(by_nav_desc.items[0].fund_class_name, "SCBNDQ(E)");
+
+        let by_class_asc = Repository::get_market_funds(
+            &pool,
+            "user_a",
+            &MarketFundsQueryParams {
+                sort_by: Some("fund_class_name".to_string()),
+                sort_dir: Some("asc".to_string()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(by_class_asc.items[0].fund_class_name, "HIDIV-D");
+
+        let by_amc_desc = Repository::get_market_funds(
+            &pool,
+            "user_a",
+            &MarketFundsQueryParams {
+                sort_by: Some("amc_short".to_string()),
+                sort_dir: Some("desc".to_string()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(by_amc_desc.items[0].amc_short.as_deref(), Some("SCBAM"));
     }
 }

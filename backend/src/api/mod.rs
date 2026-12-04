@@ -31,9 +31,18 @@ pub fn create_router(state: Arc<AppState>) -> Router {
         .route("/api/health", get(handlers::health_check))
         .route("/api/debug/sentry-test", get(handlers::sentry_test_trigger))
         .route("/api/cron/status", get(handlers::get_cron_status))
-        .route("/api/nav/backfill/status", get(handlers::get_nav_backfill_status))
-        .route("/api/nav/backfill/start", post(handlers::start_nav_backfill))
-        .route("/api/nav/backfill/pause", post(handlers::pause_nav_backfill))
+        .route(
+            "/api/nav/backfill/status",
+            get(handlers::get_nav_backfill_status),
+        )
+        .route(
+            "/api/nav/backfill/start",
+            post(handlers::start_nav_backfill),
+        )
+        .route(
+            "/api/nav/backfill/pause",
+            post(handlers::pause_nav_backfill),
+        )
         .route("/api/brokers", get(handlers::get_brokers))
         // Portfolio summary
         .route("/api/portfolio", get(handlers::get_portfolio))
@@ -56,11 +65,13 @@ pub fn create_router(state: Arc<AppState>) -> Router {
         )
         // Staged Import & Pending Transactions
         .route("/api/nav/by-date", get(handlers::get_nav_by_date))
-        .route("/api/nav/month-dates", get(handlers::get_nav_dates_for_month))
+        .route(
+            "/api/nav/month-dates",
+            get(handlers::get_nav_dates_for_month),
+        )
         .route(
             "/api/transactions/pending",
-            get(handlers::get_pending_transactions)
-                .post(handlers::create_pending_transaction),
+            get(handlers::get_pending_transactions).post(handlers::create_pending_transaction),
         )
         .route(
             "/api/transactions/pending/batch",
@@ -84,6 +95,21 @@ pub fn create_router(state: Arc<AppState>) -> Router {
         // Funds search & sync
         .route("/api/funds/search", get(handlers::search_funds))
         .route("/api/funds/sync", post(handlers::trigger_sync))
+        // Market Explorer & Intelligence (Slice 37.3)
+        .route("/api/market/funds", get(handlers::get_market_funds))
+        .route(
+            "/api/market/funds/{proj_id}",
+            get(handlers::get_market_fund_detail),
+        )
+        .route("/api/market/sync", post(handlers::trigger_market_sync))
+        .route(
+            "/api/market/backfill",
+            post(handlers::start_market_backfill),
+        )
+        .route(
+            "/api/market/backfill/status",
+            get(handlers::get_market_backfill_status),
+        )
         // User Settings & Profile
         .route(
             "/api/settings/profile",
@@ -96,12 +122,27 @@ pub fn create_router(state: Arc<AppState>) -> Router {
         )
         .route("/api/email/sync", post(handlers::sync_email_statements))
         .route("/api/email/sync/start", post(handlers::start_email_sync))
-        .route("/api/email/sync/status", get(handlers::get_email_sync_status))
+        .route(
+            "/api/email/sync/status",
+            get(handlers::get_email_sync_status),
+        )
         .route("/api/email/sync/cancel", post(handlers::cancel_email_sync))
-        .route("/api/email/sync/cache/stats", get(handlers::get_sync_cache_stats))
-        .route("/api/email/sync/cache/reset", post(handlers::reset_sync_cache))
-        .route("/api/email/sync/cache/list", get(handlers::list_cached_emails))
-        .route("/api/email/sync/cache/{message_id}", delete(handlers::delete_cached_email))
+        .route(
+            "/api/email/sync/cache/stats",
+            get(handlers::get_sync_cache_stats),
+        )
+        .route(
+            "/api/email/sync/cache/reset",
+            post(handlers::reset_sync_cache),
+        )
+        .route(
+            "/api/email/sync/cache/list",
+            get(handlers::list_cached_emails),
+        )
+        .route(
+            "/api/email/sync/cache/{message_id}",
+            delete(handlers::delete_cached_email),
+        )
         .route(
             "/api/email/sync/brokers",
             get(handlers::get_email_brokers).put(handlers::update_email_brokers),

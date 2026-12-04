@@ -665,3 +665,226 @@ export async function createPendingTransactionsBatch(payloads: Array<{
   }
   return res.json();
 }
+
+// ==========================================
+// Thai Fund NAV Board & Market Explorer APIs (Milestone 37.4)
+// ==========================================
+
+export interface ConcentrationAlert {
+  master_fund_group_id?: string;
+  master_fund_name: string;
+  held_funds: string[];
+}
+
+export interface MarketFundItem {
+  proj_id: string;
+  fund_class_name: string;
+  proj_abbr_name?: string;
+  proj_name_th?: string;
+  proj_name_en?: string;
+  amc_short?: string;
+  amc_name_th?: string;
+  category?: string;
+  theme?: string;
+  region?: string;
+  master_fund_name?: string;
+  master_fund_group_id?: string;
+  master_country?: string;
+  fx_policy?: string;
+  effective_fx_hedge?: string;
+  style?: string;
+  risk_level?: number | string | null;
+  dividend_policy?: string;
+  latest_nav?: number | string | null;
+  latest_nav_date?: string | null;
+  return_1d?: number | null;
+  return_1w?: number | null;
+  return_1m?: number | null;
+  return_3m?: number | null;
+  return_6m?: number | null;
+  return_ytd?: number | null;
+  return_1y?: number | null;
+  return_3y?: number | null;
+  return_5y?: number | null;
+  sd_1y?: number | null;
+  net_asset?: number | null;
+  total_expense_ratio?: number | null;
+  front_end_fee?: number | null;
+  back_end_fee?: number | null;
+  mgmt_fee?: number | null;
+  factsheet_url?: string | null;
+  sec_url?: string | null;
+  is_held_by_user?: boolean;
+}
+
+export interface MarketFundsFacets {
+  categories: string[];
+  themes: string[];
+  regions: string[];
+  amcs: string[];
+  fx_hedges?: string[];
+}
+
+export interface MarketFundsResponse {
+  items: MarketFundItem[];
+  total: number;
+  page: number;
+  page_size: number;
+  facets: MarketFundsFacets;
+  concentration_alerts: ConcentrationAlert[];
+  last_market_sync?: string | null;
+}
+
+export interface MarketFundsQueryParams {
+  q?: string;
+  category?: string;
+  theme?: string;
+  region?: string;
+  amc?: string;
+  fx_hedge?: string;
+  tax_type?: 'ALL' | 'SSF' | 'RMF' | 'THAIESG';
+  dividend_only?: boolean;
+  held_only?: boolean;
+  sort_by?: string;
+  sort_dir?: 'asc' | 'desc';
+  page?: number;
+  page_size?: number;
+}
+
+export interface MarketFundNavPoint {
+  nav_date: string;
+  nav: number | string;
+  total_return_nav?: number | string | null;
+}
+
+export interface MarketDividendItem {
+  book_close_date: string;
+  payment_date?: string | null;
+  dividend_per_unit: number | string;
+}
+
+export interface MarketShareClassItem {
+  proj_id?: string;
+  fund_class_name: string;
+  proj_abbr_name?: string;
+  latest_nav?: number | string | null;
+  latest_nav_date?: string | null;
+  ter?: number | null;
+  return_1y?: number | null;
+  return_ytd?: number | null;
+  effective_fx_hedge?: string | null;
+  tax_type?: string | null;
+  is_held_by_user?: boolean;
+}
+
+export interface MarketMasterPeerItem {
+  proj_id: string;
+  fund_class_name: string;
+  proj_abbr_name?: string;
+  amc_short?: string;
+  latest_nav?: number | string | null;
+  ter?: number | null;
+  return_1y?: number | null;
+  return_ytd?: number | null;
+  effective_fx_hedge?: string | null;
+  is_held_by_user?: boolean;
+}
+
+export interface MarketFundDetailResponse {
+  fund: MarketFundItem & {
+    policy_text?: string | null;
+    inception_date?: string | null;
+    benchmark_ytd?: number | null;
+    benchmark_1y?: number | null;
+    factsheet_as_of?: string | null;
+  };
+  share_classes: MarketShareClassItem[];
+  nav_history: MarketFundNavPoint[];
+  dividends: MarketDividendItem[];
+  master_fund_peers: MarketMasterPeerItem[];
+  user_holding?: {
+    units: string;
+    avg_cost: string;
+    market_value_thb: string;
+  } | null;
+}
+
+export interface MarketSyncResult {
+  funds_synced: number;
+  metadata_rows: number;
+  dividends_synced: number;
+  nav_rows_synced: number;
+  synced_at: string;
+}
+
+export interface MarketBackfillStatus {
+  is_running: boolean;
+  completed?: boolean;
+  range?: '1Y' | '3Y' | 'ALL' | string;
+  total_days?: number;
+  completed_days?: number;
+  records_inserted?: number;
+  current_date?: string | null;
+  error?: string | null;
+}
+
+export async function getMarketFunds(params: MarketFundsQueryParams = {}): Promise<MarketFundsResponse> {
+  const qs = new URLSearchParams();
+  if (params.q) qs.set('q', params.q);
+  if (params.category) qs.set('category', params.category);
+  if (params.theme) qs.set('theme', params.theme);
+  if (params.region) qs.set('region', params.region);
+  if (params.amc) qs.set('amc', params.amc);
+  if (params.fx_hedge) qs.set('fx_hedge', params.fx_hedge);
+  if (params.tax_type && params.tax_type !== 'ALL') qs.set('tax_type', params.tax_type);
+  if (params.dividend_only) qs.set('dividend_only', 'true');
+  if (params.held_only) qs.set('held_only', 'true');
+  if (params.sort_by) qs.set('sort_by', params.sort_by);
+  if (params.sort_dir) qs.set('sort_dir', params.sort_dir);
+  if (params.page) qs.set('page', String(params.page));
+  if (params.page_size) qs.set('page_size', String(params.page_size));
+
+  const queryStr = qs.toString();
+  const res = await authFetch(`${API_BASE}/market/funds${queryStr ? `?${queryStr}` : ''}`);
+  if (!res.ok) throw new Error('Failed to fetch market funds');
+  return res.json();
+}
+
+export async function getMarketFundDetail(
+  projId: string,
+  params?: { class?: string; range?: string }
+): Promise<MarketFundDetailResponse> {
+  const qs = new URLSearchParams();
+  if (params?.class) qs.set('class', params.class);
+  if (params?.range) qs.set('range', params.range);
+  const queryStr = qs.toString();
+  const res = await authFetch(
+    `${API_BASE}/market/funds/${encodeURIComponent(projId)}${queryStr ? `?${queryStr}` : ''}`
+  );
+  if (!res.ok) throw new Error('Failed to fetch market fund detail');
+  return res.json();
+}
+
+export async function triggerMarketSync(): Promise<MarketSyncResult> {
+  const res = await authFetch(`${API_BASE}/market/sync`, { method: 'POST' });
+  if (!res.ok) throw new Error('Failed to sync market funds');
+  return res.json();
+}
+
+export async function startMarketBackfill(
+  range: '1Y' | '3Y' | 'ALL'
+): Promise<MarketBackfillStatus> {
+  const res = await authFetch(`${API_BASE}/market/backfill`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ range }),
+  });
+  if (!res.ok) throw new Error('Failed to start market backfill');
+  return res.json();
+}
+
+export async function getMarketBackfillStatus(): Promise<MarketBackfillStatus> {
+  const res = await authFetch(`${API_BASE}/market/backfill/status`);
+  if (!res.ok) throw new Error('Failed to fetch market backfill status');
+  return res.json();
+}

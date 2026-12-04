@@ -2191,6 +2191,84 @@ pub async fn pause_nav_backfill() -> impl IntoResponse {
     }))
 }
 
+#[derive(Debug, Deserialize)]
+pub struct MarketFundDetailQuery {
+    pub class: Option<String>,
+    pub range: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub struct MarketBackfillPayload {
+    pub range: Option<String>,
+}
+
+/// GET /api/market/funds
+pub async fn get_market_funds(
+    auth: AuthUser,
+    Query(params): Query<crate::db::repository::MarketFundsQueryParams>,
+    State(state): State<Arc<AppState>>,
+) -> Result<impl IntoResponse, (StatusCode, String)> {
+    let resp = Repository::get_market_funds(&state.pool, &auth.user_id, &params)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(resp))
+}
+
+/// GET /api/market/funds/{proj_id}
+pub async fn get_market_fund_detail(
+    auth: AuthUser,
+    Path(proj_id): Path<String>,
+    Query(params): Query<MarketFundDetailQuery>,
+    State(state): State<Arc<AppState>>,
+) -> Result<impl IntoResponse, (StatusCode, String)> {
+    let detail = Repository::get_market_fund_detail(
+        &state.pool,
+        &auth.user_id,
+        &proj_id,
+        params.class.as_deref(),
+        params.range.as_deref(),
+    )
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    match detail {
+        Some(d) => Ok(Json(d)),
+        None => Err((StatusCode::NOT_FOUND, format!("Fund {} not found", proj_id))),
+    }
+}
+
+/// POST /api/market/sync
+pub async fn trigger_market_sync(
+    _auth: AuthUser,
+    State(state): State<Arc<AppState>>,
+) -> Result<impl IntoResponse, (StatusCode, String)> {
+    let res = crate::sync::MarketSyncService::sync_market_snapshot(&state.pool)
+        .await
+        .map_err(|e| (StatusCode::BAD_GATEWAY, e.to_string()))?;
+    Ok(Json(res))
+}
+
+/// POST /api/market/backfill
+pub async fn start_market_backfill(
+    _auth: AuthUser,
+    State(state): State<Arc<AppState>>,
+    payload: Option<Json<MarketBackfillPayload>>,
+) -> Result<impl IntoResponse, (StatusCode, String)> {
+    let range = payload
+        .and_then(|Json(p)| p.range)
+        .unwrap_or_else(|| "1Y".to_string());
+    let status = crate::sync::MarketSyncService::start_bulk_backfill(state.pool.clone(), range)
+        .await
+        .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(status))
+}
+
+/// GET /api/market/backfill/status
+pub async fn get_market_backfill_status(_auth: AuthUser) -> impl IntoResponse {
+    let status = crate::sync::MarketSyncService::get_backfill_status().await;
+    Json(status)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

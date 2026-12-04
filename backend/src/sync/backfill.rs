@@ -60,7 +60,9 @@ impl BackfillService {
 
                 if api_key.is_empty() || api_key == "your_sec_subscription_key_here" {
                     IS_RUNNING.store(false, Ordering::Relaxed);
-                    tracing::warn!("[Historical NAV Backfill] SEC_API_KEY is unset or default. Backfill paused.");
+                    tracing::warn!(
+                        "[Historical NAV Backfill] SEC_API_KEY is unset or default. Backfill paused."
+                    );
                     sleep(Duration::from_secs(60)).await;
                     continue;
                 }
@@ -104,7 +106,8 @@ impl BackfillService {
 
                         tracing::info!(
                             "[Historical NAV Backfill] Fetching historical NAV for {} (abbr: {:?})...",
-                            proj_id, proj_abbr
+                            proj_id,
+                            proj_abbr
                         );
 
                         match client.get_fund_nav_history(&proj_id).await {
@@ -114,14 +117,23 @@ impl BackfillService {
                                 let max_date = items.last().map(|it| it.nav_date.clone());
 
                                 if !items.is_empty() {
-                                    if let Err(e) = Repository::upsert_nav_history(&pool, &proj_id, &items).await {
-                                        tracing::error!("[Historical NAV Backfill] Error saving NAV for {}: {}", proj_id, e);
+                                    if let Err(e) =
+                                        Repository::upsert_nav_history(&pool, &proj_id, &items)
+                                            .await
+                                    {
+                                        tracing::error!(
+                                            "[Historical NAV Backfill] Error saving NAV for {}: {}",
+                                            proj_id,
+                                            e
+                                        );
                                     }
 
                                     // ถ้ามี proj_abbr_name และไม่ตรงกับ proj_id ให้บันทึกคู่ขนานด้วย
                                     if let Some(ref abbr) = proj_abbr {
                                         if abbr != &proj_id {
-                                            let _ = Repository::upsert_nav_history(&pool, abbr, &items).await;
+                                            let _ =
+                                                Repository::upsert_nav_history(&pool, abbr, &items)
+                                                    .await;
                                         }
                                     }
                                 }
@@ -147,23 +159,32 @@ impl BackfillService {
 
                                 tracing::info!(
                                     "[Historical NAV Backfill] [✓] Successfully backfilled {} records for {} ({:?})",
-                                    count, proj_id, proj_abbr
+                                    count,
+                                    proj_id,
+                                    proj_abbr
                                 );
                             }
                             Err(e) => {
                                 let mut err_str = e.to_string();
-                                let mut curr_err: Option<&(dyn std::error::Error + 'static)> = e.source();
+                                let mut curr_err: Option<&(dyn std::error::Error + 'static)> =
+                                    e.source();
                                 while let Some(src) = curr_err {
                                     err_str.push_str(&format!(" -> {}", src));
                                     curr_err = src.source();
                                 }
                                 tracing::warn!(
                                     "[Historical NAV Backfill] [!] Failed to backfill for {}: {}",
-                                    proj_id, err_str
+                                    proj_id,
+                                    err_str
                                 );
 
                                 // ส่งการแจ้งเตือนไปยัง Sentry หากติด Rate Limit 429 หรือ Network/Server Error
-                                if err_str.contains("429") || err_str.contains("500") || err_str.contains("502") || err_str.contains("503") || err_str.contains("timeout") {
+                                if err_str.contains("429")
+                                    || err_str.contains("500")
+                                    || err_str.contains("502")
+                                    || err_str.contains("503")
+                                    || err_str.contains("timeout")
+                                {
                                     sentry::with_scope(
                                         |scope| {
                                             scope.set_tag("service", "nav-backfill");
@@ -171,11 +192,15 @@ impl BackfillService {
                                             if let Some(ref abbr) = proj_abbr {
                                                 scope.set_tag("proj_abbr", abbr);
                                             }
-                                            scope.set_extra("error_details", err_str.clone().into());
+                                            scope
+                                                .set_extra("error_details", err_str.clone().into());
                                         },
                                         || {
                                             sentry::capture_message(
-                                                &format!("[NAV Backfill Error] Fund {}: {}", proj_id, err_str),
+                                                &format!(
+                                                    "[NAV Backfill Error] Fund {}: {}",
+                                                    proj_id, err_str
+                                                ),
                                                 sentry::Level::Error,
                                             );
                                         },
@@ -196,7 +221,9 @@ impl BackfillService {
 
                                 // หากติด 429 Too Many Requests ให้หน่วงเวลานานขึ้นเป็นพิเศษ
                                 if err_str.contains("429") {
-                                    tracing::warn!("[Historical NAV Backfill] Rate limit encountered. Backing off 15s...");
+                                    tracing::warn!(
+                                        "[Historical NAV Backfill] Rate limit encountered. Backing off 15s..."
+                                    );
                                     sleep(Duration::from_secs(15)).await;
                                 }
                             }
@@ -212,7 +239,9 @@ impl BackfillService {
                             let mut lock = CURRENT_FUND_INFO.lock().await;
                             *lock = None;
                         }
-                        tracing::info!("[Historical NAV Backfill] All registered funds backfilled successfully! Sleeping for 1 hour...");
+                        tracing::info!(
+                            "[Historical NAV Backfill] All registered funds backfilled successfully! Sleeping for 1 hour..."
+                        );
                         sleep(Duration::from_secs(3600)).await;
                     }
                     Err(e) => {
@@ -225,7 +254,9 @@ impl BackfillService {
     }
 
     /// ตรวจสอบสถานะความคืบหน้าของการ Backfill
-    pub async fn get_status(pool: &DbPool) -> Result<BackfillStatus, Box<dyn std::error::Error + Send + Sync>> {
+    pub async fn get_status(
+        pool: &DbPool,
+    ) -> Result<BackfillStatus, Box<dyn std::error::Error + Send + Sync>> {
         let is_running = IS_RUNNING.load(Ordering::Relaxed);
 
         let total_funds: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM nav_backfill_progress")
@@ -233,25 +264,32 @@ impl BackfillService {
             .await
             .unwrap_or(0);
 
-        let completed_funds: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM nav_backfill_progress WHERE status = 'COMPLETED'")
-            .fetch_one(pool)
-            .await
-            .unwrap_or(0);
+        let completed_funds: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM nav_backfill_progress WHERE status = 'COMPLETED'",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap_or(0);
 
-        let failed_funds: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM nav_backfill_progress WHERE status = 'FAILED'")
-            .fetch_one(pool)
-            .await
-            .unwrap_or(0);
+        let failed_funds: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM nav_backfill_progress WHERE status = 'FAILED'",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap_or(0);
 
-        let pending_funds: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM nav_backfill_progress WHERE status IN ('PENDING', 'IN_PROGRESS')")
-            .fetch_one(pool)
-            .await
-            .unwrap_or(0);
+        let pending_funds: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM nav_backfill_progress WHERE status IN ('PENDING', 'IN_PROGRESS')",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap_or(0);
 
-        let last_updated_at: Option<String> = sqlx::query_scalar("SELECT MAX(updated_at) FROM nav_backfill_progress")
-            .fetch_one(pool)
-            .await
-            .unwrap_or(None);
+        let last_updated_at: Option<String> =
+            sqlx::query_scalar("SELECT MAX(updated_at) FROM nav_backfill_progress")
+                .fetch_one(pool)
+                .await
+                .unwrap_or(None);
 
         let percent = if total_funds > 0 {
             (completed_funds as f64 / total_funds as f64) * 100.0

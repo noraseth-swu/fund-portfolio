@@ -26,6 +26,7 @@ import {
   LayoutDashboard,
   Calendar,
   CheckSquare,
+  Compass,
 } from 'lucide-react';
 import { getPortfolio, triggerNavSync, setTokenGetter, getEmailSyncStatus, getPendingTransactions, type PortfolioSummary, type EmailSyncProgress } from './lib/api';
 import { MetricCard } from './components/MetricCard';
@@ -54,6 +55,9 @@ const EmailSyncModal = lazy(() =>
 );
 const TransactionReviewModal = lazy(() =>
   import('./components/TransactionReviewModal').then((m) => ({ default: m.TransactionReviewModal }))
+);
+const FundExplorerPage = lazy(() =>
+  import('./components/FundExplorerPage').then((m) => ({ default: m.FundExplorerPage }))
 );
 
 const DashboardSkeleton: React.FC = () => (
@@ -87,8 +91,9 @@ export const App: React.FC = () => {
   const [selectedPlatform, setSelectedPlatform] = useState<string>('ALL');
 
   // Navigation View
-  const [activeView, setActiveView] = useState<'DASHBOARD' | 'HISTORY'>('DASHBOARD');
+  const [activeView, setActiveView] = useState<'DASHBOARD' | 'HISTORY' | 'EXPLORER'>('DASHBOARD');
   const [historyFundFilter, setHistoryFundFilter] = useState<string | null>(null);
+  const [prefillFund, setPrefillFund] = useState<{ proj_id: string; fund_abbr: string; unit_price?: string } | null>(null);
 
   // Asset Filter for Holdings
   const [selectedAssetType, setSelectedAssetType] = useState<'ALL' | 'FUND' | 'STOCK' | 'PVD'>('ALL');
@@ -324,6 +329,17 @@ export const App: React.FC = () => {
                 <Calendar className="w-3.5 h-3.5" />
                 <span>{t('navHistory')}</span>
               </button>
+              <button
+                onClick={() => setActiveView('EXPLORER')}
+                className={`px-3 py-1.5 rounded-lg font-medium transition cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
+                  activeView === 'EXPLORER'
+                    ? 'bg-white dark:bg-slate-800 text-indigo-600 dark:text-white shadow-xs font-semibold'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                <Compass className="w-3.5 h-3.5" />
+                <span>{t('navFundExplorer')}</span>
+              </button>
             </nav>
           </div>
 
@@ -380,7 +396,10 @@ export const App: React.FC = () => {
 
             {/* Primary CTA "+ Record Transaction" */}
             <button
-              onClick={() => setIsAddModalOpen(true)}
+              onClick={() => {
+                setPrefillFund(null);
+                setIsAddModalOpen(true);
+              }}
               className="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold transition flex items-center gap-1.5 shadow-xs cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5 text-white" />
@@ -459,6 +478,20 @@ export const App: React.FC = () => {
       <main className="flex-1 max-w-[1720px] 2xl:max-w-[1840px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
         {loading ? (
           <DashboardSkeleton />
+        ) : activeView === 'EXPLORER' ? (
+          <Suspense fallback={<DashboardSkeleton />}>
+            <FundExplorerPage
+              onBack={() => setActiveView('DASHBOARD')}
+              onBuyFund={(fund) => {
+                setPrefillFund({
+                  proj_id: fund.proj_id,
+                  fund_abbr: fund.fund_class_name || fund.proj_abbr_name || fund.proj_id,
+                  unit_price: fund.latest_nav != null ? String(fund.latest_nav) : undefined,
+                });
+                setIsAddModalOpen(true);
+              }}
+            />
+          </Suspense>
         ) : activeView === 'HISTORY' ? (
           <Suspense fallback={<DashboardSkeleton />}>
             <TransactionHistoryPage
@@ -614,7 +647,11 @@ export const App: React.FC = () => {
         {isAddModalOpen && (
           <TransactionModal
             isOpen={isAddModalOpen}
-            onClose={() => setIsAddModalOpen(false)}
+            prefillFund={prefillFund}
+            onClose={() => {
+              setIsAddModalOpen(false);
+              setPrefillFund(null);
+            }}
             onSuccess={(payload?: any) => {
               triggerDataRefresh();
               const msg = payload?.message || t('txSavedDefault');

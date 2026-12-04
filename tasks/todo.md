@@ -578,21 +578,21 @@
 - [x] **Task 37.1: Rolling 21-Day SEC NAV Sync Optimization** (Done — Commit `4c81908`)
   - `SecClient::get_nav_by_date_range`, `compute_rolling_sync_start_date`, `SyncService::sync_held_funds`, `sync_market_daily_nav`, และ on-demand `maybe_refresh_nav_from_sec` (`67/67` Rust tests)
 
-- [ ] **Task 37.2a: Twice-Daily Scheduler & Database Schema (`fund_metadata`, `fund_dividends`)**
+- [x] **Task 37.2a: Twice-Daily Scheduler & Database Schema (`fund_metadata`, `fund_dividends`)**
   - เพิ่มรอบ Sync เช้า `10:15 ICT` ใน `DailyNavScheduler` (`backend/src/cron/scheduler.rs`) คู่กับ `20:30 ICT`
   - สร้างตาราง `fund_metadata` (รวม `theme`, `region`, `master_fund_group_id`, `effective_fx_hedge`, `policy_text`) และ `fund_dividends` ใน `backend/src/db/mod.rs`
 
-- [ ] **Task 37.2b: `thai-fund-nav` Fast Bulk Backfill & Enrichment Engine (`backend/src/sync/market.rs`)**
+- [x] **Task 37.2b: `thai-fund-nav` Fast Bulk Backfill & Enrichment Engine (`backend/src/sync/market.rs`)**
   - ดึง `data/daily/*.json` (`1Y` | `3Y` | `ALL` ตั้งแต่ 2016) ผ่าน GitHub Trees API (หลีกเลี่ยง 404 วันหยุด)
   - ดึง `funds.json`, `factsheet.json` (incremental cache), `factsheet_links.json`, `dividends.json`
   - Implement Master Fund Grouping (`master_key`, `group_masters`), `hedge_of`, Theme & Region `classify()`, Fuzzy `match_class()`, HTML `plain()`, และ Total Return calculation
 
-- [ ] **Task 37.3: Market Explorer REST APIs (`/api/market/*`)**
+- [x] **Task 37.3: Market Explorer REST APIs (`/api/market/*`)**
   - `GET /api/market/funds` (filter: search, category, theme, region, AMC, FX hedge, SSF/RMF/ThaiESG, dividend, held_only; sort & pagination)
   - `GET /api/market/funds/:proj_id` (metadata, share classes, NAV/Total-Return series, dividends, master_fund_peers, user_holding)
   - `POST /api/market/sync` & `POST /api/market/backfill` + `GET /api/market/backfill/status`
 
-- [ ] **Task 37.4: Frontend "Fund Explorer / NAV Board" (`FundExplorerPage.tsx` & `FundDetailModal.tsx`)**
+- [x] **Task 37.4: Frontend "Fund Explorer / NAV Board" (`FundExplorerPage.tsx` & `FundDetailModal.tsx`)**
   - เพิ่มแท็บ `Fund Explorer` บน Navbar (`App.tsx`) พร้อมระบบค้นหา/กรอง/เรียงลำดับ และ Concentration Warning
   - สร้าง `FundDetailModal.tsx` (กราฟ NAV + Total Return toggle, Share Classes, Master Fund Peers, Dividends & Fees, Factsheet PDF, และปุ่ม `+ Buy` pre-fill `TransactionModal`)
   - ครบ TH/EN 100% ผ่าน Repo-wide Thai Guard + component tests
