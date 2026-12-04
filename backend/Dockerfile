@@ -35,12 +35,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && echo "Asia/Bangkok" > /etc/timezone \
     && rm -rf /var/lib/apt/lists/*
 
-# Install python dependencies
+# Install python dependencies & create application directories
 COPY requirements.txt ./
-RUN pip3 install --no-cache-dir --break-system-packages -r requirements.txt
-
-# Create application directory
-RUN mkdir -p /app/data /app/scripts /app/config
+RUN pip3 install --no-cache-dir --break-system-packages -r requirements.txt \
+    && mkdir -p /app/data /app/scripts /app/config
 
 # Copy binary from builder
 COPY --from=builder /app/target/release/backend /app/backend
