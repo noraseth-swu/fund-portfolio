@@ -48,7 +48,10 @@ COPY scripts/ /app/scripts/
 COPY config/ /app/config/
 COPY entrypoint.sh /app/entrypoint.sh
 
-RUN chmod +x /app/entrypoint.sh /app/backend
+RUN chmod +x /app/entrypoint.sh /app/backend \
+    && groupadd -r -g 1000 appuser \
+    && useradd -r -u 1000 -g appuser -d /app appuser \
+    && chown -R appuser:appuser /app
 
 ENV SERVER_PORT=8088
 ENV DATABASE_URL=sqlite:/app/data/portfolio.db
@@ -58,5 +61,7 @@ EXPOSE 8088
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD curl -f http://localhost:8088/api/health || exit 1
+
+USER appuser
 
 ENTRYPOINT ["/app/entrypoint.sh"]

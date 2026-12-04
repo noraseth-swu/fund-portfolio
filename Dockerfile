@@ -18,7 +18,7 @@ FROM rust:1-slim-bookworm AS backend-builder
 WORKDIR /app/backend
 
 # Install build dependencies for SQLite & OpenSSL/Rustls
-RUN apt-get update && apt-get install -y pkg-config libssl-dev && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends pkg-config libssl-dev && rm -rf /var/lib/apt/lists/*
 
 COPY backend/Cargo*.toml ./
 # Build dummy project to cache dependencies
@@ -32,7 +32,10 @@ RUN touch src/main.rs && cargo build --release
 FROM debian:bookworm-slim AS runtime
 WORKDIR /app
 
-RUN apt-get update && apt-get install -y ca-certificates sqlite3 && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates sqlite3 && rm -rf /var/lib/apt/lists/*
+
+# Create non-root user
+RUN groupadd -r -g 1000 appuser && useradd -r -u 1000 -g appuser -d /app appuser
 
 # Copy compiled backend binary from Stage 2
 COPY --from=backend-builder /app/backend/target/release/backend /app/backend
@@ -41,11 +44,13 @@ COPY --from=backend-builder /app/backend/target/release/backend /app/backend
 COPY --from=frontend-builder /app/frontend/dist /app/dist
 
 # Persistent data directory for SQLite database
-RUN mkdir -p /app/data
+RUN mkdir -p /app/data && chown -R appuser:appuser /app
 VOLUME ["/app/data"]
 
 ENV SERVER_PORT=8088
 ENV DATABASE_URL="sqlite:/app/data/portfolio.db"
 EXPOSE 8088
+
+USER appuser
 
 ENTRYPOINT ["/app/backend"]
