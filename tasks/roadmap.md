@@ -178,16 +178,28 @@ flowchart TD
 
 ## 4. สรุป Action Items ที่จะเริ่มทำในลำดับถัดไป (Immediate Next Steps)
 
-1. **สร้าง Milestone 3.1 (กราฟมูลค่าพอร์ตย้อนหลัง Historical Performance Chart):**
-   - เพิ่ม Backend Endpoint `/api/portfolio/history?range=1Y` คำนวณ Time-series ของ Market Value และ Cost Basis
-   - สร้าง Component แสดงกราฟในหน้า Dashboard
-2. **สร้าง Milestone 3.2 (Asset Allocation Donut Chart):**
-   - เพิ่ม Component สรุปสัดส่วนสินทรัพย์ กองทุนรวม / หุ้นสหรัฐฯ / PVD บนหน้า Dashboard
+### Slice 37: Thai Fund NAV Board & Market Intelligence (ผสานเทคนิค `thai-fund-nav`)
+1. **[x] Milestone 37.1: Rolling 21-Day SEC NAV Sync Optimization (Done — Commit `4c81908`)**
+   - ปรับ `SecClient`, `SyncService`, และ `maybe_refresh_nav_from_sec` ให้ดึงเฉพาะช่วง 21 วันล่าสุด (`start_nav_date`/`end_nav_date`) ลด API call จาก 50+ หน้าเหลือ ~1 หน้า
+2. **[ ] Milestone 37.2: Twice-Daily Sync + Fast Bulk Backfill & Rich Metadata (`thai-fund-nav` + SEC)**
+   - เพิ่มรอบ Sync เช้า `10:15 ICT` คู่กับ `20:30 ICT` ใน `DailyNavScheduler`
+   - เพิ่มตาราง `fund_metadata` (รวม `theme`, `region`, `master_fund_group_id`, `effective_fx_hedge`, `policy_text`, TER, Risk, Returns, Factsheet URLs) และ `fund_dividends`
+   - เพิ่ม Fast Bulk Backfill (`1Y` / `3Y` / `ALL` ตั้งแต่ 2016) จาก `data/daily/YYYY-MM-DD.json` + Master Fund Grouping (`master_key`, `group_masters`) + Theme/Region Auto-Classifier + Fuzzy Class Matching (`norm`, `match_class`) + Incremental Factsheet Cache
+3. **[ ] Milestone 37.3: Market Explorer REST APIs (`/api/market/*`)**
+   - `GET /api/market/funds` (filter ตาม category, theme, region, AMC, FX hedge, SSF/RMF/ThaiESG, dividend, held_only)
+   - `GET /api/market/funds/:proj_id` (NAV chart + Total Return รวมปันผล, Share Classes, Master Fund Peers, Dividends)
+   - `POST /api/market/sync` & `POST /api/market/backfill`
+4. **[ ] Milestone 37.4: Frontend "Fund Explorer / NAV Board" Page (`FundExplorerPage` & `FundDetailModal`)**
+   - แท็บใหม่บน Navbar + ตารางเปรียบเทียบกองทุนทั้งตลาด, กราฟ Total Return, Peers, Concentration Warning, Factsheet PDF, และปุ่ม `+ Buy` เข้าพอร์ต
+5. **ต่อยอดสู่ Phase 3 (Portfolio Analytics):**
+   - **Milestone 3.1:** กราฟมูลค่าพอร์ตย้อนหลัง (`/api/portfolio/history`)
+   - **Milestone 3.2:** Asset Allocation Donut Chart แยกตาม **Region / Theme / FX Hedge** โดยใช้ข้อมูลจาก `fund_metadata`
 
 ---
 
-## 5. Backlog & Deferred Items (บันทึกไว้ ยังไม่ต้องทำ)
+## 5. Completed Backlog & Recent Hardening (บันทึกความคืบหน้าล่าสุด)
 
-1. **Settings Modal & Toast i18n Internationalization (TH / EN):**
-   - หน้าต่างตั้งค่า (`SettingsModal.tsx`) และ Toast Notifications (เช่น "พักการดึงประวัติราคา NAV ชั่วคราว", "เริ่มทยอยดึงต่อ", การ์ดสถานะการดึงราคา NAV ย้อนหลัง และการตั้งค่า AMC/Email) ปัจจุบันยังเป็นภาษาไทยแบบ Hardcoded
-   - เชื่อมโยงเข้ากับระบบ `useI18n()` ใน `frontend/src/lib/i18n.tsx` เพื่อให้รองรับการสลับภาษา TH/EN แบบไดนามิกตามปุ่มสลับภาษาบน Navbar เมื่อถึงเวลาทำ Polish รอบใหญ่
+- [x] **Slice 36: Dynamic SEC Master & Price-Assisted Share-Class Resolution** (ยกเลิก Static Alias Dicts ทั้งหมด)
+- [x] **Full Frontend TH/EN i18n Sweep & Repo-Wide Thai Guard** (ครอบคลุม 13 ไฟล์ UI + `SettingsModal` + `EmailSyncModal` + `translateBackendMessage`)
+- [x] **Email Harvester Reliability & Security Hardening** (`/proc/{pid}/stat`, ไม่ override `completed=true`, ICT `+7`, `cryptography` AES PDF, `try/except/finally`, Non-root Dockerfiles)
+- [x] **Enterprise CI/CD Gates** (`cargo-audit`, `ruff`, `pip-audit`, `tsc -b`, `oxlint`, `vitest`, `Hadolint`, `Trivy`, `Semgrep`, `Gitleaks`, `CodeQL`, `Dependabot`)

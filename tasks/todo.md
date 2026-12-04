@@ -565,13 +565,36 @@
 ---
 
 ## Completed Polish & Backlog Enhancements
-- [x] **Settings Modal & Toast i18n Localization (TH / EN):**
-  - รองรับการสลับภาษา (TH/EN) ใน `SettingsModal.tsx` ตามปุ่มสลับภาษาบน Navbar:
-    - การ์ด "การทยอยดึงประวัติราคา NAV ย้อนหลัง (SEC API)" / "Historical NAV Backfill (SEC API)"
-    - ข้อความสถานะ "ความคืบหน้า: {completed} จาก {total} กองทุน" / "Progress: {completed} of {total} funds"
-    - ปุ่มควบคุม "พักการดึง / พักชั่วคราว" ("Pause Backfill") และ "เริ่มทยอยดึงต่อ" ("Resume Backfill")
-    - การแจ้งเตือน Toast Notification: "พักการดึงประวัติราคา NAV ชั่วคราว" ("Historical NAV backfill paused") และ "เริ่มการดึงประวัติราคา NAV ต่อ" ("Historical NAV backfill resumed")
-    - ส่วนตั้งค่า AMC & Email Statement Password Configuration ให้ดึงข้อความจาก `frontend/src/lib/i18n.tsx` ผ่าน `useI18n()`
-    - กฎ Master Broker Rules และ Month Selection แปลเป็นภาษาอังกฤษโดยสมบูรณ์เมื่อ `locale = 'en'`
+- [x] **Email Sync Reliability, Full TH/EN i18n Sweep & Enterprise CI/CD:**
+  - เปลี่ยน `is_pid_alive` เป็น `/proc/{pid}/stat` + child reaper, ปิดช่องโหว่ status override (`failed: true`), sync Binary Envelope fields, และบังคับ Timezone `+7` (ICT)
+  - เพิ่ม `cryptography>=42.0.0` สำหรับ AES PDF, ครอบ `try/except/finally` ใน `email_harvester.py`, และบังคับ Non-root `USER` ใน Dockerfiles
+  - กวาด hardcode ภาษาไทยออกจาก UI 13 ไฟล์ + `translateBackendMessage` + Repo-wide Hardcoded Thai Guard (`70/70` Vitest tests)
+  - ติดตั้ง Enterprise CI/CD (`cargo-audit`, `ruff`, `pip-audit`, `tsc -b`, `oxlint`, `Hadolint`, `Trivy`, `Semgrep`, `Gitleaks`, `CodeQL`, `Dependabot`)
+
+---
+
+## Slice 37: Thai Fund NAV Board & SEC Sync Optimization
+
+- [x] **Task 37.1: Rolling 21-Day SEC NAV Sync Optimization** (Done — Commit `4c81908`)
+  - `SecClient::get_nav_by_date_range`, `compute_rolling_sync_start_date`, `SyncService::sync_held_funds`, `sync_market_daily_nav`, และ on-demand `maybe_refresh_nav_from_sec` (`67/67` Rust tests)
+
+- [ ] **Task 37.2a: Twice-Daily Scheduler & Database Schema (`fund_metadata`, `fund_dividends`)**
+  - เพิ่มรอบ Sync เช้า `10:15 ICT` ใน `DailyNavScheduler` (`backend/src/cron/scheduler.rs`) คู่กับ `20:30 ICT`
+  - สร้างตาราง `fund_metadata` (รวม `theme`, `region`, `master_fund_group_id`, `effective_fx_hedge`, `policy_text`) และ `fund_dividends` ใน `backend/src/db/mod.rs`
+
+- [ ] **Task 37.2b: `thai-fund-nav` Fast Bulk Backfill & Enrichment Engine (`backend/src/sync/market.rs`)**
+  - ดึง `data/daily/*.json` (`1Y` | `3Y` | `ALL` ตั้งแต่ 2016) ผ่าน GitHub Trees API (หลีกเลี่ยง 404 วันหยุด)
+  - ดึง `funds.json`, `factsheet.json` (incremental cache), `factsheet_links.json`, `dividends.json`
+  - Implement Master Fund Grouping (`master_key`, `group_masters`), `hedge_of`, Theme & Region `classify()`, Fuzzy `match_class()`, HTML `plain()`, และ Total Return calculation
+
+- [ ] **Task 37.3: Market Explorer REST APIs (`/api/market/*`)**
+  - `GET /api/market/funds` (filter: search, category, theme, region, AMC, FX hedge, SSF/RMF/ThaiESG, dividend, held_only; sort & pagination)
+  - `GET /api/market/funds/:proj_id` (metadata, share classes, NAV/Total-Return series, dividends, master_fund_peers, user_holding)
+  - `POST /api/market/sync` & `POST /api/market/backfill` + `GET /api/market/backfill/status`
+
+- [ ] **Task 37.4: Frontend "Fund Explorer / NAV Board" (`FundExplorerPage.tsx` & `FundDetailModal.tsx`)**
+  - เพิ่มแท็บ `Fund Explorer` บน Navbar (`App.tsx`) พร้อมระบบค้นหา/กรอง/เรียงลำดับ และ Concentration Warning
+  - สร้าง `FundDetailModal.tsx` (กราฟ NAV + Total Return toggle, Share Classes, Master Fund Peers, Dividends & Fees, Factsheet PDF, และปุ่ม `+ Buy` pre-fill `TransactionModal`)
+  - ครบ TH/EN 100% ผ่าน Repo-wide Thai Guard + component tests
 
 
