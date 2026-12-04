@@ -232,6 +232,7 @@ export async function parseStatementAi(payload: {
   count: number;
   transactions: ParsedAiTransaction[];
   usage?: TokenUsage;
+  parser_mode?: string;
 }> {
   const res = await authFetch(`${API_BASE}/parse/statement`, {
     method: 'POST',
@@ -241,6 +242,80 @@ export async function parseStatementAi(payload: {
   if (!res.ok) {
     const err = await res.text();
     throw new Error(err || 'Failed to parse statement');
+  }
+  return res.json();
+}
+
+export interface ReconcileSummary {
+  total_in_statement: number;
+  matched_count: number;
+  missing_count: number;
+  dividend_count: number;
+  cancelled_skipped_count: number;
+  ending_balance_checks_count: number;
+  ending_balance_mismatches_count: number;
+}
+
+export interface ReconciledRow {
+  trans_date: string;
+  platform: string;
+  fund_abbr: string;
+  resolved_proj_id?: string | null;
+  resolved_fund_abbr: string;
+  trans_type: string;
+  units: number;
+  unit_price: number;
+  total_amount: number;
+  fee: number;
+  note: string;
+  status: 'MATCHED' | 'MISSING' | 'DIVIDEND' | 'CANCELLED';
+  matched_transaction_id?: string | null;
+}
+
+export interface EndingBalanceComparison {
+  platform: string;
+  fund_abbr: string;
+  resolved_proj_id?: string | null;
+  as_of_date: string;
+  statement_units: number;
+  system_units: number;
+  diff_units: number;
+  is_matched: boolean;
+}
+
+export interface ReconcileStatementResponse {
+  success: boolean;
+  parser_mode: string;
+  summary: ReconcileSummary;
+  rows: ReconciledRow[];
+  ending_balances: EndingBalanceComparison[];
+}
+
+export async function reconcileStatement(payload: {
+  text?: string;
+  transactions?: Array<{
+    trans_date: string;
+    platform: string;
+    fund_abbr: string;
+    trans_type: string;
+    units: number;
+    unit_price: number;
+    total_amount: number;
+    fee: number;
+    note: string;
+    is_cancelled?: boolean;
+  }>;
+}): Promise<ReconcileStatementResponse> {
+  const res = await authFetch(`${API_BASE}/transactions/reconcile-statement`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const err = await res.text();
+    const error = new Error(err || 'Failed to reconcile statement') as Error & { status?: number };
+    error.status = res.status;
+    throw error;
   }
   return res.json();
 }

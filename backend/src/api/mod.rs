@@ -1,5 +1,6 @@
 pub mod auth;
 pub mod handlers;
+pub mod statement_reconcile;
 
 use crate::db::DbPool;
 use axum::{
@@ -90,8 +91,12 @@ pub fn create_router(state: Arc<AppState>) -> Router {
             patch(handlers::update_pending_transaction)
                 .delete(handlers::delete_pending_transaction),
         )
-        // Statement AI Parser (PDF / Text via Gemini)
+        // Statement AI Parser (PDF / Text via Gemini) & Deterministic Reconcile
         .route("/api/parse/statement", post(handlers::parse_statement))
+        .route(
+            "/api/transactions/reconcile-statement",
+            post(statement_reconcile::reconcile_statement),
+        )
         // Funds search & sync
         .route("/api/funds/search", get(handlers::search_funds))
         .route("/api/funds/sync", post(handlers::trigger_sync))

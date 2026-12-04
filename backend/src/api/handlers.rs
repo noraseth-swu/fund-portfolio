@@ -650,6 +650,36 @@ pub async fn parse_statement(
     _auth: AuthUser,
     Json(payload): Json<ParseStatementRequest>,
 ) -> Result<impl IntoResponse, (StatusCode, String)> {
+    // Fast-path: ใช้ Deterministic Parser ก่อนสำหรับ Historical Statement (KBank / TTB) โดยไม่ต้องใช้ Gemini Token
+    if let Some(ref raw_text) = payload.text
+        && let Some(parsed) =
+            crate::api::statement_reconcile::parse_statement_deterministic(raw_text)
+    {
+        let active_txs: Vec<serde_json::Value> = parsed
+            .transactions
+            .into_iter()
+            .filter(|tx| !tx.is_cancelled)
+            .map(|tx| {
+                serde_json::json!({
+                    "trans_date": tx.trans_date,
+                    "platform": tx.platform,
+                    "fund_abbr": tx.fund_abbr,
+                    "trans_type": tx.trans_type,
+                    "units": tx.units,
+                    "unit_price": tx.unit_price,
+                    "fee": tx.fee,
+                    "note": tx.note,
+                })
+            })
+            .collect();
+        return Ok(Json(serde_json::json!({
+            "success": true,
+            "count": active_txs.len(),
+            "transactions": active_txs,
+            "parser_mode": parsed.parser_mode,
+        })));
+    }
+
     if state.gemini_api_key.is_empty() {
         return Err((
             StatusCode::BAD_REQUEST,

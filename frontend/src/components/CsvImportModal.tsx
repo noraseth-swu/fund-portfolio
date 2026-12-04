@@ -10,14 +10,24 @@ import {
   Sparkles,
   ClipboardPaste,
   Activity,
+  Scale,
 } from 'lucide-react';
-import { createPendingTransactionsBatch, parseStatementAi, type TokenUsage } from '../lib/api';
+import {
+  createPendingTransactionsBatch,
+  createTransactionsBatch,
+  parseStatementAi,
+  reconcileStatement,
+  type ReconcileStatementResponse,
+  type ReconciledRow,
+  type TokenUsage,
+} from '../lib/api';
 import { extractTextFromPdf, arrayBufferToBase64 } from '../lib/pdfParser';
 import { useI18n } from '../lib/i18n';
 import { type ParsedRow, getRowAmount } from './import/types';
 import { useColumnResizer } from './import/useColumnResizer';
 import { PasswordPromptCard } from './import/PasswordPromptCard';
 import { ImportPreviewTable } from './import/ImportPreviewTable';
+import { ReconcileReportView } from './import/ReconcileReportView';
 
 export type { ParsedRow } from './import/types';
 
@@ -30,9 +40,11 @@ interface Props {
 export const CsvImportModal: React.FC<Props> = ({ isOpen, onClose, onSuccess }) => {
   const { t } = useI18n();
 
-  const [activeTab, setActiveTab] = useState<'pdf' | 'csv' | 'paste'>('pdf');
+  const [activeTab, setActiveTab] = useState<'pdf' | 'reconcile' | 'csv' | 'paste'>('pdf');
   const [rows, setRows] = useState<ParsedRow[]>([]);
   const [fileName, setFileName] = useState<string | null>(null);
+  const [reconcileReport, setReconcileReport] = useState<ReconcileStatementResponse | null>(null);
+  const [reconcileFileNames, setReconcileFileNames] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
   const [loadingStatus, setLoadingStatus] = useState<string>('');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -53,6 +65,7 @@ export const CsvImportModal: React.FC<Props> = ({ isOpen, onClose, onSuccess }) 
 
   const csvInputRef = useRef<HTMLInputElement>(null);
   const pdfInputRef = useRef<HTMLInputElement>(null);
+  const reconcileInputRef = useRef<HTMLInputElement>(null);
 
   if (!isOpen) return null;
 
@@ -213,6 +226,155 @@ export const CsvImportModal: React.FC<Props> = ({ isOpen, onClose, onSuccess }) 
     }
   };
 
+  const handleReconcileFilesUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    if (files.length === 0) return;
+
+    setLoading(true);
+    setLoadingStatus(t('reconcileAnalyzing'));
+    setErrorMessage(null);
+    setReconcileReport(null);
+    setReconcileFileNames(files.map((f) => f.name));
+
+    try {
+      const combinedRows: ReconciledRow[] = [];
+      const combinedBalances: ReconcileStatementResponse['ending_balances'] = [];
+      let totalInStmt = 0;
+      let matched = 0;
+      let missing = 0;
+      let dividend = 0;
+      let cancelled = 0;
+      let balanceChecks = 0;
+      let balanceMismatches = 0;
+      let lastParserMode = 'deterministic';
+
+      for (const file of files) {
+        const buffer = await file.arrayBuffer();
+        const parsed = await extractTextFromPdf(buffer);
+        if (parsed.needsPassword) {
+          throw new Error(`${file.name}: ${t('pdfPasswordRequired')}`);
+        }
+
+        let res: ReconcileStatementResponse;
+        try {
+          res = await reconcileStatement({ text: parsed.text });
+        } catch (err: any) {
+          // หากไม่ใช่รูปแบบ KBank/TTB มาตรฐาน ให้ fallback ไปใช้ Gemini parse แล้วค่อย reconcile
+          if (err?.status === 422) {
+            const aiRes = parsed.text && parsed.text.length > 50
+              ? await parseStatementAi({ text: parsed.text })
+              : await parseStatementAi({ pdf_base64: arrayBufferToBase64(buffer.slice(0)) });
+            res = await reconcileStatement({
+              transactions: (aiRes.transactions || []).map((tx) => ({
+                trans_date: tx.trans_date,
+                platform: tx.platform,
+                fund_abbr: tx.fund_abbr,
+                trans_type: tx.trans_type,
+                units: tx.units,
+                unit_price: tx.unit_price,
+                total_amount: tx.units * tx.unit_price,
+                fee: tx.fee ?? 0,
+                note: tx.note || '',
+              })),
+            });
+          } else {
+            throw err;
+          }
+        }
+
+        lastParserMode = res.parser_mode;
+        combinedRows.push(...res.rows);
+        combinedBalances.push(...res.ending_balances);
+        totalInStmt += res.summary.total_in_statement;
+        matched += res.summary.matched_count;
+        missing += res.summary.missing_count;
+        dividend += res.summary.dividend_count;
+        cancelled += res.summary.cancelled_skipped_count;
+        balanceChecks += res.summary.ending_balance_checks_count;
+        balanceMismatches += res.summary.ending_balance_mismatches_count;
+      }
+
+      setReconcileReport({
+        success: true,
+        parser_mode: lastParserMode,
+        summary: {
+          total_in_statement: totalInStmt,
+          matched_count: matched,
+          missing_count: missing,
+          dividend_count: dividend,
+          cancelled_skipped_count: cancelled,
+          ending_balance_checks_count: balanceChecks,
+          ending_balance_mismatches_count: balanceMismatches,
+        },
+        rows: combinedRows,
+        ending_balances: combinedBalances,
+      });
+    } catch (err: any) {
+      setErrorMessage(err.message || t('aiParseError'));
+    } finally {
+      setLoading(false);
+      setLoadingStatus('');
+      if (reconcileInputRef.current) reconcileInputRef.current.value = '';
+    }
+  };
+
+  const handleReconcileImportDirect = async (selectedRows: ReconciledRow[]) => {
+    if (selectedRows.length === 0) return;
+    setLoading(true);
+    setLoadingStatus(t('savingToDb'));
+    try {
+      const payloads = selectedRows.map((r) => ({
+        proj_id: r.resolved_proj_id || r.fund_abbr,
+        fund_abbr: r.resolved_fund_abbr || r.fund_abbr,
+        platform: r.platform,
+        trans_type: r.trans_type,
+        trans_date: r.trans_date,
+        units: r.units.toFixed(4),
+        unit_price: r.unit_price.toFixed(4),
+        fee: r.fee.toString(),
+        note: r.note,
+      }));
+      const res = await createTransactionsBatch(payloads);
+      onSuccess({ inserted_count: res.inserted_count, skipped_count: res.skipped_count });
+      onClose();
+    } catch (err: any) {
+      setErrorMessage(err.message || t('saveError'));
+    } finally {
+      setLoading(false);
+      setLoadingStatus('');
+    }
+  };
+
+  const handleReconcileStageMissing = async (selectedRows: ReconciledRow[]) => {
+    if (selectedRows.length === 0) return;
+    setLoading(true);
+    setLoadingStatus(t('savingToDb'));
+    try {
+      const payloads = selectedRows.map((r) => ({
+        platform: r.platform,
+        raw_fund_name: r.fund_abbr,
+        fund_abbr: r.resolved_fund_abbr || r.fund_abbr,
+        trans_type: r.trans_type,
+        trans_date: r.trans_date,
+        units: r.units.toFixed(4),
+        unit_price: r.unit_price.toFixed(4),
+        total_amount: r.total_amount.toFixed(2),
+        fee: r.fee.toString(),
+        note: r.note,
+        sync_batch_id: 'statement_reconcile',
+        source_file: reconcileFileNames.join(', ') || 'STATEMENT_RECONCILE',
+      }));
+      const res = await createPendingTransactionsBatch(payloads);
+      onSuccess({ inserted_count: res.inserted_count, skipped_count: 0 });
+      onClose();
+    } catch (err: any) {
+      setErrorMessage(err.message || t('saveError'));
+    } finally {
+      setLoading(false);
+      setLoadingStatus('');
+    }
+  };
+
   const handlePdfFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -353,7 +515,7 @@ export const CsvImportModal: React.FC<Props> = ({ isOpen, onClose, onSuccess }) 
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/75 backdrop-blur-md animate-fade-in overflow-y-auto">
       <div
         className={`modal-card bg-slate-900 border border-slate-800 rounded-2xl w-full p-5 sm:p-6 shadow-2xl relative flex flex-col max-h-[92vh] transition-all duration-300 ${
-          rows.length > 0 ? 'max-w-[98vw] xl:max-w-[95vw]' : 'max-w-4xl'
+          rows.length > 0 || reconcileReport ? 'max-w-[98vw] xl:max-w-[95vw]' : 'max-w-4xl'
         }`}
       >
         <button
@@ -377,8 +539,8 @@ export const CsvImportModal: React.FC<Props> = ({ isOpen, onClose, onSuccess }) 
         </div>
 
         {/* Source Mode Tabs */}
-        {rows.length === 0 && (
-          <div className="flex border-b border-slate-200 dark:border-slate-800 mb-6 gap-2">
+        {rows.length === 0 && !reconcileReport && (
+          <div className="flex flex-wrap border-b border-slate-200 dark:border-slate-800 mb-6 gap-2">
             <button
               onClick={() => {
                 setActiveTab('pdf');
@@ -392,6 +554,20 @@ export const CsvImportModal: React.FC<Props> = ({ isOpen, onClose, onSuccess }) 
             >
               <Sparkles className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
               <span>{t('tabPdf')}</span>
+            </button>
+            <button
+              onClick={() => {
+                setActiveTab('reconcile');
+                setErrorMessage(null);
+              }}
+              className={`pb-3 px-4 text-xs sm:text-sm font-semibold flex items-center gap-2 border-b-2 transition cursor-pointer ${
+                activeTab === 'reconcile'
+                  ? 'border-emerald-600 text-emerald-700 dark:border-emerald-500 dark:text-emerald-400 bg-emerald-50/50 dark:bg-emerald-950/20 rounded-t-lg'
+                  : 'border-transparent text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
+              }`}
+            >
+              <Scale className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+              <span>{t('tabReconcile')}</span>
             </button>
             <button
               onClick={() => {
@@ -467,7 +643,7 @@ export const CsvImportModal: React.FC<Props> = ({ isOpen, onClose, onSuccess }) 
         )}
 
         {/* Upload State: PDF Tab */}
-        {rows.length === 0 && activeTab === 'pdf' && !isPasswordRequired && (
+        {rows.length === 0 && !reconcileReport && activeTab === 'pdf' && !isPasswordRequired && (
           <div
             onClick={() => pdfInputRef.current?.click()}
             className="border-2 border-dashed border-slate-300 hover:border-indigo-500 rounded-2xl p-10 flex flex-col items-center justify-center cursor-pointer transition bg-slate-50/80 hover:bg-slate-100/80 dark:border-slate-700 dark:bg-slate-950/40 dark:hover:bg-slate-950/70 text-center"
@@ -491,8 +667,46 @@ export const CsvImportModal: React.FC<Props> = ({ isOpen, onClose, onSuccess }) 
           </div>
         )}
 
+        {/* Upload State: Reconcile Tab */}
+        {rows.length === 0 && !reconcileReport && activeTab === 'reconcile' && (
+          <div
+            onClick={() => reconcileInputRef.current?.click()}
+            className="border-2 border-dashed border-emerald-300 hover:border-emerald-500 rounded-2xl p-10 flex flex-col items-center justify-center cursor-pointer transition bg-emerald-50/40 hover:bg-emerald-50/70 dark:border-emerald-800/60 dark:bg-slate-950/40 dark:hover:bg-slate-950/70 text-center"
+          >
+            <input
+              type="file"
+              ref={reconcileInputRef}
+              onChange={handleReconcileFilesUpload}
+              accept=".pdf"
+              multiple
+              className="hidden"
+            />
+            <div className="w-14 h-14 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-600 dark:bg-emerald-950/60 dark:border-emerald-700/50 dark:text-emerald-400 flex items-center justify-center mb-3 shadow-md">
+              <Scale className="w-7 h-7" />
+            </div>
+            <p className="text-base font-bold text-slate-800 dark:text-white mb-1">{t('dragReconcileHint')}</p>
+            <p className="text-xs text-slate-600 dark:text-slate-400 max-w-xl">{t('dragReconcileSupport')}</p>
+          </div>
+        )}
+
+        {/* Reconcile Report View */}
+        {reconcileReport && (
+          <ReconcileReportView
+            report={reconcileReport}
+            fileNames={reconcileFileNames}
+            loading={loading}
+            onReupload={() => {
+              setReconcileReport(null);
+              setReconcileFileNames([]);
+              setErrorMessage(null);
+            }}
+            onImportDirect={handleReconcileImportDirect}
+            onStageMissing={handleReconcileStageMissing}
+          />
+        )}
+
         {/* Upload State: Paste Text Tab */}
-        {rows.length === 0 && activeTab === 'paste' && (
+        {rows.length === 0 && !reconcileReport && activeTab === 'paste' && (
           <div className="flex flex-col gap-3">
             <textarea
               value={pastedText}
@@ -517,7 +731,7 @@ export const CsvImportModal: React.FC<Props> = ({ isOpen, onClose, onSuccess }) 
         )}
 
         {/* Upload State: CSV Tab */}
-        {rows.length === 0 && activeTab === 'csv' && (
+        {rows.length === 0 && !reconcileReport && activeTab === 'csv' && (
           <div
             onClick={() => csvInputRef.current?.click()}
             className="border-2 border-dashed border-slate-300 hover:border-indigo-500 rounded-2xl p-10 flex flex-col items-center justify-center cursor-pointer transition bg-slate-50/80 hover:bg-slate-100/80 dark:border-slate-700 dark:bg-slate-950/40 dark:hover:bg-slate-950/70 text-center"
