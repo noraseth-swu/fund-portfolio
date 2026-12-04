@@ -22,14 +22,14 @@ flowchart TB
         UI["React 19 + TypeScript + Vite 8"]
         I18N["Full TH / EN Localization + Privacy Mode"]
         AuthFE["Clerk Auth + Sentry ErrorBoundary"]
-        Vitest["Vitest Suite (16 Files / 70 Tests)"]
+        Vitest["Vitest Suite (17 Files / 75 Tests)"]
         UI --> I18N
         UI --> AuthFE
         UI -.-> Vitest
     end
 
     subgraph DataSources["External Data Feeds"]
-        SEC["SEC Thailand Open API v2<br/>(Master Funds, Rolling 21-Day NAV & Backfill)"]
+        SEC["SEC Open API v2 & thai-fund-nav<br/>(Master Funds, 21-Day NAV & Bulk Backfill)"]
         YF["Yahoo Finance API<br/>(US Stock Quotes & USD/THB FX)"]
         BankMail["Bank IMAP Servers<br/>(TTB, Dime!, SCB, KBank, KBank PVD)"]
     end
@@ -44,8 +44,8 @@ flowchart TB
     subgraph Backend["Backend Core Service (Rust / Axum 0.8)"]
         API["Axum HTTP Server (:8088)<br/>(Clerk JWT + Binary Envelope Codec)"]
         Engine["Calculation Engine<br/>• AIMC 4-Dec Truncation & Cost Clamping<br/>• Dynamic Price-Assisted Class Resolution<br/>• US Stock FX Normalization"]
-        Daemons["Background Daemons<br/>• Daily NAV Scheduler (20:30 ICT)<br/>• 4h Sync & Rate-Paced NAV Backfill"]
-        TestBE["Rust & Python Tests (61 Rust + 25 Python)"]
+        Daemons["Background Daemons<br/>• Twice-Daily NAV Sync (10:15 & 20:30 ICT)<br/>• 4h Sync & Fast Bulk Backfill"]
+        TestBE["Rust & Python Tests (85 Rust + 25 Python)"]
         API --> Engine
         API --> Daemons
         API -.-> TestBE
@@ -64,7 +64,7 @@ flowchart TB
     SEC ==> API
     YF ==> Daemons
     Harvester ==>|SQLite WAL + Binary Progress| DB
-    ClientLayer <==>|HTTPS / REST (Cloudflare Zero Trust)| API
+    ClientLayer <==>|HTTPS / REST - Cloudflare Zero Trust| API
     API <==>|SQLx 0.9 Pool| DB
 ```
 
@@ -99,9 +99,9 @@ flowchart TB
 | Component | Technology | Role |
 |---|---|---|
 | **Frontend** | React 19, TypeScript, Vite 8, Tailwind CSS, PWA | Responsive TH/EN localized web app & mobile PWA |
-| **Frontend Quality** | Vitest (70 tests), `tsc -b`, `oxlint` | Unit/component tests & Repo-wide i18n Thai guard |
+| **Frontend Quality** | Vitest (75 tests), `tsc -b`, `oxlint` | Unit/component tests & Repo-wide i18n Thai guard |
 | **Backend API** | Rust (Edition 2024), Axum 0.8, Tokio, `rust_decimal` | REST API, Binary Envelope codec, valuation & SEC sync |
-| **Backend Testing** | Cargo test (61 test runs), Python `unittest` (25 tests) | Accounting, share-class resolution, AES PDF & ICT tests |
+| **Backend Testing** | Cargo test (85 test runs), Python `unittest` (25 tests) | Accounting, share-class resolution, AES PDF & ICT tests |
 | **Database** | SQLite 3 (WAL mode, 30s `busy_timeout`), SQLx 0.9 | ACID storage with parameterized queries |
 | **Automation** | Python 3.11+, `pypdf`, `cryptography`, Gemini API | Email harvester, AES PDF decryption & AI fallback parser |
 | **Deployment** | Non-root Docker (GHCR), Dockge, Cloudflare Tunnel | Hardened container images (`appuser` / `nginx`) |

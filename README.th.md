@@ -22,14 +22,14 @@ flowchart TB
         UI["React 19 + TypeScript + Vite 8"]
         I18N["ระบบ 2 ภาษา TH/EN + Privacy Mode"]
         AuthFE["Clerk Auth + Sentry ErrorBoundary"]
-        Vitest["Vitest Suite (16 ไฟล์ / 70 Tests)"]
+        Vitest["Vitest Suite (17 ไฟล์ / 75 Tests)"]
         UI --> I18N
         UI --> AuthFE
         UI -.-> Vitest
     end
 
     subgraph DataSources["แหล่งข้อมูลภายนอก (Data Sources)"]
-        SEC["SEC Thailand Open API v2<br/>(Master Funds, Rolling 21-Day NAV & Backfill)"]
+        SEC["SEC Open API v2 & thai-fund-nav<br/>(ข้อมูลกองทุน, 21-Day NAV & Bulk Backfill)"]
         YF["Yahoo Finance API<br/>(ราคาหุ้นสหรัฐฯ & อัตราแลกเปลี่ยน USD/THB)"]
         BankMail["Bank IMAP Servers<br/>(TTB, Dime!, SCB, KBank, KBank PVD)"]
     end
@@ -44,8 +44,8 @@ flowchart TB
     subgraph Backend["บริการฝั่งเซิร์ฟเวอร์ (Rust / Axum 0.8)"]
         API["Axum HTTP Server (:8088)<br/>(Clerk JWT + Binary Envelope Codec)"]
         Engine["Calculation Engine<br/>• AIMC ตัดทศนิยม 4 ตำแหน่ง & Cost Clamping<br/>• Dynamic Price-Assisted Class Resolution<br/>• แปลงค่าเงินหุ้นสหรัฐฯ เป็น THB"]
-        Daemons["Background Daemons<br/>• Daily NAV Scheduler (20:30 ICT)<br/>• Sync ทุก 4 ชม. & Historical NAV Backfill"]
-        TestBE["Rust & Python Tests (61 Rust + 25 Python)"]
+        Daemons["Background Daemons<br/>• Sync วันละ 2 รอบ (10:15 & 20:30 ICT)<br/>• Sync ทุก 4 ชม. & Fast Bulk Backfill"]
+        TestBE["Rust & Python Tests (85 Rust + 25 Python)"]
         API --> Engine
         API --> Daemons
         API -.-> TestBE
@@ -64,7 +64,7 @@ flowchart TB
     SEC ==> API
     YF ==> Daemons
     Harvester ==>|SQLite WAL + Binary Progress| DB
-    ClientLayer <==>|HTTPS / REST (Cloudflare Zero Trust)| API
+    ClientLayer <==>|HTTPS / REST - Cloudflare Zero Trust| API
     API <==>|SQLx 0.9 Pool| DB
 ```
 
@@ -98,9 +98,9 @@ flowchart TB
 | ส่วนประกอบ | เทคโนโลยี | หน้าที่ |
 |---|---|---|
 | **Frontend** | React 19, TypeScript, Vite 8, Tailwind CSS, PWA | เว็บแอปและ PWA รองรับ 2 ภาษา (TH/EN) และ Privacy Mode |
-| **Frontend Quality** | Vitest (70 tests), `tsc -b`, `oxlint` | Unit/Component tests และ Repo-wide Thai Guard |
+| **Frontend Quality** | Vitest (75 tests), `tsc -b`, `oxlint` | Unit/Component tests และ Repo-wide Thai Guard |
 | **Backend API** | Rust (Edition 2024), Axum 0.8, Tokio, `rust_decimal` | REST API, Binary Envelope codec, Valuation & SEC Sync |
-| **Backend Testing** | Cargo test (61 test runs), Python `unittest` (25 tests) | ทดสอบคำนวณพอร์ต, Price-Assisted Resolution, AES PDF & ICT |
+| **Backend Testing** | Cargo test (85 test runs), Python `unittest` (25 tests) | ทดสอบคำนวณพอร์ต, Price-Assisted Resolution, AES PDF & ICT |
 | **Database** | SQLite 3 (WAL mode, 30s `busy_timeout`), SQLx 0.9 | จัดเก็บข้อมูลด้วย Parameterized Query 100% |
 | **Automation** | Python 3.11+, `pypdf`, `cryptography`, Gemini API | ระบบสแกนอีเมล, ถอดรหัส PDF และแยกข้อมูลธุรกรรม |
 | **Deployment** | Non-root Docker (GHCR), Dockge, Cloudflare Tunnel | Container มาตรฐานความปลอดภัย (`appuser` / `nginx`) |
