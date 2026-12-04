@@ -144,8 +144,10 @@ describe('Task 36.5: Interactive Multi-Class Selector in Staged Review', () => {
     expect(pillE.getAttribute('aria-pressed')).toBe('true');
     expect(pillSSFA.getAttribute('aria-pressed')).toBe('false');
 
-    // Verify NAV on transaction date is displayed
-    expect(pillE.textContent).toContain('44.7211');
+    // Verify NAV on transaction date is displayed (wait for async classNavs state update)
+    await waitFor(() => {
+      expect(pillE.textContent).toContain('44.7211');
+    });
     expect(await screen.findByText(/44.4444/)).toBeInTheDocument();
   });
 
