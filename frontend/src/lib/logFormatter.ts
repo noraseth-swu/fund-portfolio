@@ -511,3 +511,29 @@ export function formatSyncStatusText(statusText: string | undefined, locale: 'th
 
   return trimmed;
 }
+
+const BACKEND_MESSAGE_MAP_EN: Record<string, string> = {
+  'เชื่อมต่อ Gmail IMAP สำเร็จ': 'Connected to Gmail IMAP successfully',
+  'กรุณากรอก Gmail Account': 'Please enter your Gmail Account',
+  'กรุณากรอก Gmail App Password': 'Please enter your Gmail App Password',
+  'การสแกนกำลังทำงานอยู่แล้ว': 'Email scan is already running',
+  'ยังไม่ได้ตั้งค่า Gmail Account ใน Settings': 'Gmail Account is not configured in Settings',
+  'ยังไม่ได้ตั้งค่า Gmail App Password ใน Settings': 'Gmail App Password is not configured in Settings',
+  'เริ่มการสแกนอีเมลเรียบร้อยแล้ว': 'Email scan started successfully',
+  'ยกเลิกการสแกนอีเมลเรียบร้อยแล้ว': 'Email scan cancelled successfully',
+};
+
+export function translateBackendMessage(msg: string | undefined, locale: 'th' | 'en' = 'th'): string | undefined {
+  if (!msg) return msg;
+  if (locale === 'th') return msg;
+  const trimmed = msg.trim();
+  if (BACKEND_MESSAGE_MAP_EN[trimmed]) {
+    return BACKEND_MESSAGE_MAP_EN[trimmed];
+  }
+  for (const [th, en] of Object.entries(BACKEND_MESSAGE_MAP_EN)) {
+    if (trimmed.includes(th)) {
+      return trimmed.replace(th, en);
+    }
+  }
+  return trimmed;
+}

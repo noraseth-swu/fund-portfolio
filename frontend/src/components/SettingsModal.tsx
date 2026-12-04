@@ -34,6 +34,7 @@ import {
 import { EmailSyncModal } from './EmailSyncModal';
 import { SyncCacheManagerModal } from './SyncCacheManagerModal';
 import { useI18n, type TranslationKey } from '../lib/i18n';
+import { translateBackendMessage } from '../lib/logFormatter';
 import { useToast } from '../lib/toast';
 
 interface SettingsModalProps {
@@ -261,18 +262,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       if (res.success) {
         setTestResult({
           success: true,
-          message: res.message || t('connectionSuccess', { count: res.inbox_messages || 0 }),
+          message: t('connectionSuccess', { count: res.inbox_messages || 0 }),
         });
       } else {
         setTestResult({
           success: false,
-          message: res.error || t('connectionFailedCheckPassword'),
+          message: translateBackendMessage(res.error, locale) || t('connectionFailedCheckPassword'),
         });
       }
     } catch (e: any) {
       setTestResult({
         success: false,
-        message: e.message || t('connectionError'),
+        message: translateBackendMessage(e.message, locale) || t('connectionError'),
       });
     } finally {
       setTesting(false);
@@ -289,7 +290,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       await startEmailSync();
       setIsSyncTrackerOpen(true);
     } catch (e: any) {
-      setStatusMessage({ type: 'error', text: e.message || t('syncStartError') });
+      setStatusMessage({ type: 'error', text: translateBackendMessage(e.message, locale) || t('syncStartError') });
     } finally {
       setSyncing(false);
     }

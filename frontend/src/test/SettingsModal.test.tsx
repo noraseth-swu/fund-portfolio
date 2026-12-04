@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, fireEvent } from '@testing-library/react';
 import { SettingsModal } from '../components/SettingsModal';
 import { I18nProvider } from '../lib/i18n';
 
@@ -8,6 +8,7 @@ vi.mock('../lib/api', () => ({
   getUserSettings: vi.fn().mockResolvedValue({
     user_id: 'test_user',
     gmail_account: 'test@gmail.com',
+    gmail_app_password: 'abcd efgh ijkl mnop',
     dob_day: '01',
     dob_month: '02',
     dob_year_ce: '1980',
@@ -16,7 +17,11 @@ vi.mock('../lib/api', () => ({
     auto_sync_enabled: true,
   }),
   updateUserSettings: vi.fn().mockResolvedValue({}),
-  testEmailConnection: vi.fn().mockResolvedValue({ success: true, inbox_messages: 42 }),
+  testEmailConnection: vi.fn().mockResolvedValue({
+    success: true,
+    message: 'เชื่อมต่อ Gmail IMAP สำเร็จ',
+    inbox_messages: 42,
+  }),
   syncEmailStatements: vi.fn().mockResolvedValue({
     success: true,
     emails_scanned: 10,
@@ -78,6 +83,13 @@ describe('SettingsModal', () => {
     expect(screen.getByText(/System Settings/i)).toBeInTheDocument();
     expect(await screen.findByText(/Historical NAV Backfill/i)).toBeInTheDocument();
     expect(await screen.findByText(/Master Broker Rules/i)).toBeInTheDocument();
+
+    const testBtn = screen.getByRole('button', { name: /Test Connection/i });
+    fireEvent.click(testBtn);
+    const connMsg = await screen.findByText(/Connected successfully \(found 42 messages\)/i);
+    expect(connMsg).toBeInTheDocument();
+    expect(/[\u0E00-\u0E7F]/.test(connMsg.textContent || '')).toBe(false);
+
     localStorage.removeItem('fund_portfolio_locale');
   });
 });
