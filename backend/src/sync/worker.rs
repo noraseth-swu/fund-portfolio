@@ -1,8 +1,30 @@
 use crate::db::{DbPool, repository::Repository};
-use crate::sec::SecClient;
+use crate::sec::{SecClient, models::DailyNavInfo};
+use chrono::{Duration as ChronoDuration, NaiveDate};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::sleep;
+
+/// Compute the start date (`YYYY-MM-DD`) for a rolling SEC NAV sync.
+///
+/// Returns `None` when no valid local NAV date exists (caller should fetch full history).
+/// Otherwise returns `min(max_db_date - 7 days, today_ict - 21 days)` so delayed offshore
+/// feeder NAVs are always refreshed while bridging longer staleness gaps cleanly.
+pub fn compute_rolling_sync_start_date(
+    max_db_date: Option<&str>,
+    today_ict: NaiveDate,
+) -> Option<String> {
+    let max_dt = max_db_date
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok())?;
+
+    let max_minus_7 = max_dt - ChronoDuration::days(7);
+    let today_minus_21 = today_ict - ChronoDuration::days(21);
+    let start_dt = std::cmp::min(max_minus_7, today_minus_21);
+    Some(start_dt.format("%Y-%m-%d").to_string())
+}
 
 pub struct SyncService;
 
@@ -26,6 +48,8 @@ impl SyncService {
             held_ids.len()
         );
         let mut client = SecClient::new(api_key.to_string());
+        let today_ict = crate::cron::DailyNavScheduler::now_ict().date_naive();
+        let today_str = today_ict.format("%Y-%m-%d").to_string();
         let mut updated_count = 0;
 
         for held_id in &held_ids {
@@ -72,7 +96,30 @@ impl SyncService {
                 .unwrap_or_else(|| held_id.clone())
             };
 
-            match client.get_fund_nav_history(&sec_proj_id).await {
+            let max_db_date: Option<String> =
+                sqlx::query_scalar("SELECT MAX(nav_date) FROM fund_nav_history WHERE proj_id = ?1")
+                    .bind(&sec_proj_id)
+                    .fetch_optional(pool)
+                    .await
+                    .unwrap_or(None);
+
+            let nav_res = match compute_rolling_sync_start_date(max_db_date.as_deref(), today_ict) {
+                Some(start_date) => {
+                    tracing::debug!(
+                        "[Background Sync] Rolling NAV sync for {} (SEC: {}) from {} to {}",
+                        held_id,
+                        sec_proj_id,
+                        start_date,
+                        today_str
+                    );
+                    client
+                        .get_nav_by_date_range(Some(&sec_proj_id), &start_date, &today_str)
+                        .await
+                }
+                None => client.get_fund_nav_history(&sec_proj_id).await,
+            };
+
+            match nav_res {
                 Ok(items) if !items.is_empty() => {
                     Repository::upsert_nav_history(pool, &sec_proj_id, &items).await?;
                     if sec_proj_id != *held_id {
@@ -89,19 +136,68 @@ impl SyncService {
                 Ok(_) => {
                     tracing::debug!(
                         "[Background Sync] No new NAV records returned for {} (SEC: {})",
-                        held_id, sec_proj_id
+                        held_id,
+                        sec_proj_id
                     );
                 }
                 Err(e) => {
                     tracing::error!(
                         "[Background Sync Error] Failed to fetch NAV for {} (SEC: {}): {}",
-                        held_id, sec_proj_id, e
+                        held_id,
+                        sec_proj_id,
+                        e
                     );
                 }
             }
         }
 
         Ok(updated_count)
+    }
+
+    /// Sync market-wide daily NAVs across all SEC funds for the last `days_back` days.
+    #[allow(dead_code)]
+    pub async fn sync_market_daily_nav(
+        pool: &DbPool,
+        api_key: &str,
+        days_back: i64,
+    ) -> Result<usize, Box<dyn std::error::Error + Send + Sync>> {
+        if api_key.is_empty() || api_key == "your_sec_subscription_key_here" {
+            return Ok(0);
+        }
+
+        let today_ict = crate::cron::DailyNavScheduler::now_ict().date_naive();
+        let start_date = (today_ict - ChronoDuration::days(days_back.max(0)))
+            .format("%Y-%m-%d")
+            .to_string();
+        let end_date = today_ict.format("%Y-%m-%d").to_string();
+
+        let mut client = SecClient::new(api_key.to_string());
+        let all_items = client
+            .get_nav_by_date_range(None, &start_date, &end_date)
+            .await?;
+
+        let mut by_fund: BTreeMap<String, Vec<DailyNavInfo>> = BTreeMap::new();
+        for item in all_items {
+            let pid = item.proj_id.trim().to_string();
+            if pid.is_empty() {
+                continue;
+            }
+            by_fund.entry(pid).or_default().push(item);
+        }
+
+        let mut updated_funds = 0;
+        for (proj_id, items) in by_fund {
+            Repository::upsert_nav_history(pool, &proj_id, &items).await?;
+            updated_funds += 1;
+        }
+
+        tracing::info!(
+            "[Market NAV Sync] Synced {} funds for range {}..{}",
+            updated_funds,
+            start_date,
+            end_date
+        );
+        Ok(updated_funds)
     }
 
     /// ทำการ Sync ราคาหุ้นสหรัฐฯ (US Stocks) และอัตราแลกเปลี่ยน USD/THB จาก Yahoo Finance
@@ -145,32 +241,46 @@ impl SyncService {
                 _ => client.get(&url2).send().await,
             };
 
-            if let Ok(resp) = res {
-                if let Ok(json_data) = resp.json::<serde_json::Value>().await {
-                    if let Some(result_arr) = json_data.pointer("/chart/result").and_then(|v| v.as_array()) {
-                        if let Some(first_res) = result_arr.first() {
-                            if let Some(meta) = first_res.get("meta") {
-                                let price_num = meta.get("regularMarketPrice").and_then(|v| v.as_f64());
-                                let cur = meta.get("currency").and_then(|v| v.as_str()).unwrap_or("USD");
-                                let time_sec = meta.get("regularMarketTime").and_then(|v| v.as_i64());
+            let Ok(resp) = res else {
+                tracing::warn!("[Yahoo Finance Sync] Could not fetch quote for {}", sym);
+                continue;
+            };
 
-                                if let Some(p) = price_num {
-                                    let quote_date = if let Some(sec) = time_sec {
-                                        use chrono::DateTime;
-                                        if let Some(dt) = DateTime::from_timestamp(sec, 0) {
-                                            dt.format("%Y-%m-%d").to_string()
-                                        } else {
-                                            chrono::Utc::now().format("%Y-%m-%d").to_string()
-                                        }
-                                    } else {
-                                        chrono::Utc::now().format("%Y-%m-%d").to_string()
-                                    };
+            if let Ok(json_data) = resp.json::<serde_json::Value>().await
+                && let Some(result_arr) = json_data
+                    .pointer("/chart/result")
+                    .and_then(|v| v.as_array())
+                && let Some(first_res) = result_arr.first()
+                && let Some(meta) = first_res.get("meta")
+            {
+                let price_num = meta.get("regularMarketPrice").and_then(|v| v.as_f64());
+                let cur = meta
+                    .get("currency")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("USD");
+                let time_sec = meta.get("regularMarketTime").and_then(|v| v.as_i64());
 
-                                    let price_str = format!("{:.4}", p);
-                                    let save_ticker = if sym == "THB=X" { "USDTHB" } else { sym.as_str() };
+                if let Some(p) = price_num {
+                    let quote_date = if let Some(sec) = time_sec {
+                        use chrono::DateTime;
+                        if let Some(dt) = DateTime::from_timestamp(sec, 0) {
+                            dt.format("%Y-%m-%d").to_string()
+                        } else {
+                            chrono::Utc::now().format("%Y-%m-%d").to_string()
+                        }
+                    } else {
+                        chrono::Utc::now().format("%Y-%m-%d").to_string()
+                    };
 
-                                    let _ = sqlx::query(
-                                        r#"
+                    let price_str = format!("{:.4}", p);
+                    let save_ticker = if sym == "THB=X" {
+                        "USDTHB"
+                    } else {
+                        sym.as_str()
+                    };
+
+                    let _ = sqlx::query(
+                        r#"
                                         INSERT INTO stock_prices (ticker, price, currency, quote_date, updated_at)
                                         VALUES (?1, ?2, ?3, ?4, CURRENT_TIMESTAMP)
                                         ON CONFLICT(ticker) DO UPDATE SET
@@ -179,17 +289,17 @@ impl SyncService {
                                             quote_date = excluded.quote_date,
                                             updated_at = CURRENT_TIMESTAMP
                                         "#,
-                                    )
-                                    .bind(save_ticker)
-                                    .bind(&price_str)
-                                    .bind(cur)
-                                    .bind(&quote_date)
-                                    .execute(pool)
-                                    .await;
+                    )
+                    .bind(save_ticker)
+                    .bind(&price_str)
+                    .bind(cur)
+                    .bind(&quote_date)
+                    .execute(pool)
+                    .await;
 
-                                    if sym == "THB=X" {
-                                        let _ = sqlx::query(
-                                            r#"
+                    if sym == "THB=X" {
+                        let _ = sqlx::query(
+                            r#"
                                             INSERT INTO stock_prices (ticker, price, currency, quote_date, updated_at)
                                             VALUES ('THB=X', ?1, ?2, ?3, CURRENT_TIMESTAMP)
                                             ON CONFLICT(ticker) DO UPDATE SET
@@ -198,29 +308,23 @@ impl SyncService {
                                                 quote_date = excluded.quote_date,
                                                 updated_at = CURRENT_TIMESTAMP
                                             "#,
-                                        )
-                                        .bind(&price_str)
-                                        .bind(cur)
-                                        .bind(&quote_date)
-                                        .execute(pool)
-                                        .await;
-                                    }
-
-                                    updated_count += 1;
-                                    tracing::info!(
-                                        "[Yahoo Finance Sync] Updated {} quote: {} {} on {}",
-                                        save_ticker,
-                                        price_str,
-                                        cur,
-                                        quote_date
-                                    );
-                                }
-                            }
-                        }
+                        )
+                        .bind(&price_str)
+                        .bind(cur)
+                        .bind(&quote_date)
+                        .execute(pool)
+                        .await;
                     }
+
+                    updated_count += 1;
+                    tracing::info!(
+                        "[Yahoo Finance Sync] Updated {} quote: {} {} on {}",
+                        save_ticker,
+                        price_str,
+                        cur,
+                        quote_date
+                    );
                 }
-            } else {
-                tracing::warn!("[Yahoo Finance Sync] Could not fetch quote for {}", sym);
             }
         }
 
@@ -230,7 +334,9 @@ impl SyncService {
     /// สตาร์ท Background Worker ให้ทำงานวนลูปทุก 4 ชั่วโมง
     pub fn start_background_worker(pool: Arc<DbPool>, api_key: String) {
         tokio::spawn(async move {
-            tracing::info!("[Background Worker] Started NAV & Stock sync scheduler (every 4 hours).");
+            tracing::info!(
+                "[Background Worker] Started NAV & Stock sync scheduler (every 4 hours)."
+            );
             loop {
                 // รอ 10 วินาทีหลังสตาร์ทเครื่อง แล้วรันรอบแรก
                 sleep(Duration::from_secs(10)).await;
@@ -247,5 +353,39 @@ impl SyncService {
                 sleep(Duration::from_secs(4 * 3600)).await;
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::compute_rolling_sync_start_date;
+    use chrono::NaiveDate;
+
+    #[test]
+    fn test_compute_rolling_sync_start_date_none_and_invalid() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 4).unwrap();
+        assert_eq!(compute_rolling_sync_start_date(None, today), None);
+        assert_eq!(compute_rolling_sync_start_date(Some(""), today), None);
+        assert_eq!(
+            compute_rolling_sync_start_date(Some("not-a-date"), today),
+            None
+        );
+    }
+
+    #[test]
+    fn test_compute_rolling_sync_start_date_uses_min_of_21d_or_max_minus_7d() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 4).unwrap();
+
+        // Recent DB date (yesterday): max - 7d = 2026-11-26, today - 21d = 2026-11-13 -> 2026-11-13
+        assert_eq!(
+            compute_rolling_sync_start_date(Some("2026-12-03"), today),
+            Some("2026-11-13".to_string())
+        );
+
+        // Stale DB date (2 months old): max - 7d = 2026-09-24 < today - 21d -> 2026-09-24
+        assert_eq!(
+            compute_rolling_sync_start_date(Some("2026-10-01"), today),
+            Some("2026-09-24".to_string())
+        );
     }
 }

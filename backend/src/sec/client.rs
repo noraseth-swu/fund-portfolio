@@ -10,6 +10,23 @@ use tokio::time::sleep;
 static GLOBAL_SEC_THROTTLE: LazyLock<Arc<Mutex<Option<Instant>>>> =
     LazyLock::new(|| Arc::new(Mutex::new(None)));
 
+/// Build query parameters for `/v2/fund/daily-info/nav` date-range requests.
+pub fn build_nav_date_range_query<'a>(
+    proj_id: Option<&'a str>,
+    start_date: &'a str,
+    end_date: &'a str,
+) -> Vec<(&'a str, &'a str)> {
+    let mut query = Vec::with_capacity(3);
+    if let Some(pid) = proj_id
+        && !pid.trim().is_empty()
+    {
+        query.push(("proj_id", pid));
+    }
+    query.push(("start_nav_date", start_date));
+    query.push(("end_nav_date", end_date));
+    query
+}
+
 #[derive(Clone)]
 pub struct SecClient {
     client: reqwest::Client,
@@ -87,7 +104,10 @@ impl SecClient {
                     }
                     tracing::warn!(
                         "[SEC API Connect Error] Failed to send request to {} (attempt #{}/{}): {}. Retrying in 2s...",
-                        endpoint, retries, max_retries, e
+                        endpoint,
+                        retries,
+                        max_retries,
+                        e
                     );
                     sleep(Duration::from_secs(2)).await;
                     continue;
@@ -184,7 +204,9 @@ impl SecClient {
 
             // ตรวจสอบ next_cursor ป้องกัน cursor ซ้ำเดิมหรือค่าว่าง
             match paged.next_cursor {
-                Some(ref next) if !next.trim().is_empty() && cursor.as_deref() != Some(next.trim()) => {
+                Some(ref next)
+                    if !next.trim().is_empty() && cursor.as_deref() != Some(next.trim()) =>
+                {
                     cursor = Some(next.trim().to_string());
                 }
                 _ => break, // หมดทุกหน้าแล้ว หรือ cursor ซ้ำเดิม สิ้นสุดการวนลูป
@@ -225,5 +247,45 @@ impl SecClient {
         let query = [("proj_id", proj_id)];
         self.get_paged_all::<DailyNavInfo>("/v2/fund/daily-info/nav", &query, 100)
             .await
+    }
+
+    /// Fetch daily NAV records within `[start_date, end_date]` (YYYY-MM-DD),
+    /// optionally scoped to a single `proj_id`, or market-wide when `None`.
+    pub async fn get_nav_by_date_range(
+        &mut self,
+        proj_id: Option<&str>,
+        start_date: &str,
+        end_date: &str,
+    ) -> Result<Vec<DailyNavInfo>, Box<dyn std::error::Error + Send + Sync>> {
+        let query = build_nav_date_range_query(proj_id, start_date, end_date);
+        self.get_paged_all::<DailyNavInfo>("/v2/fund/daily-info/nav", &query, 100)
+            .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::build_nav_date_range_query;
+
+    #[test]
+    fn test_build_nav_date_range_query_with_and_without_proj_id() {
+        let with_proj = build_nav_date_range_query(Some("M0001_2558"), "2026-11-13", "2026-12-04");
+        assert_eq!(
+            with_proj,
+            vec![
+                ("proj_id", "M0001_2558"),
+                ("start_nav_date", "2026-11-13"),
+                ("end_nav_date", "2026-12-04"),
+            ]
+        );
+
+        let market_wide = build_nav_date_range_query(None, "2026-12-01", "2026-12-04");
+        assert_eq!(
+            market_wide,
+            vec![
+                ("start_nav_date", "2026-12-01"),
+                ("end_nav_date", "2026-12-04"),
+            ]
+        );
     }
 }

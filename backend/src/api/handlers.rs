@@ -1832,8 +1832,22 @@ async fn maybe_refresh_nav_from_sec(
         map.insert(sec_proj_id.clone(), std::time::Instant::now());
     }
 
+    let today_ict_naive = crate::cron::DailyNavScheduler::now_ict().date_naive();
+    let today_ict = today_ict_naive.format("%Y-%m-%d").to_string();
     let mut sec_client = crate::sec::SecClient::new(state.api_key.clone());
-    if let Ok(nav_items) = sec_client.get_fund_nav_history(&sec_proj_id).await
+    let nav_res = match crate::sync::worker::compute_rolling_sync_start_date(
+        max_db_date.as_deref(),
+        today_ict_naive,
+    ) {
+        Some(start_date) => {
+            sec_client
+                .get_nav_by_date_range(Some(&sec_proj_id), &start_date, &today_ict)
+                .await
+        }
+        None => sec_client.get_fund_nav_history(&sec_proj_id).await,
+    };
+
+    if let Ok(nav_items) = nav_res
         && !nav_items.is_empty()
     {
         let _ = Repository::upsert_nav_history(&state.pool, &sec_proj_id, &nav_items).await;
