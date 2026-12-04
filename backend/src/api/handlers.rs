@@ -1741,6 +1741,111 @@ pub struct NavByDateQuery {
     pub fund_abbr: Option<String>,
 }
 
+static SEC_ON_DEMAND_COOLDOWN: std::sync::LazyLock<
+    tokio::sync::Mutex<HashMap<String, std::time::Instant>>,
+> = std::sync::LazyLock::new(|| tokio::sync::Mutex::new(HashMap::new()));
+
+fn should_refresh_nav_from_sec(
+    has_local_data: bool,
+    is_exact_match: bool,
+    target_bound: &str,
+    max_db_date: Option<&str>,
+    cooldown_elapsed: bool,
+) -> bool {
+    if !has_local_data {
+        return true;
+    }
+    if is_exact_match || !cooldown_elapsed {
+        return false;
+    }
+    match max_db_date {
+        Some(max_dt) => target_bound > max_dt,
+        None => true,
+    }
+}
+
+async fn resolve_sec_proj_id_for_nav(pool: &crate::db::DbPool, raw_id: &str) -> String {
+    let trimmed = raw_id.trim();
+    if let Ok(Some(pid)) = sqlx::query_scalar::<_, String>(
+        "SELECT proj_id FROM fund_aliases WHERE UPPER(alias) = UPPER(?1) LIMIT 1",
+    )
+    .bind(trimmed)
+    .fetch_optional(pool)
+    .await
+    {
+        return pid;
+    }
+
+    if let Ok(Some(row)) = sqlx::query(
+        "SELECT proj_id FROM funds WHERE UPPER(proj_abbr_name) = UPPER(?1) OR proj_id = ?1 LIMIT 1",
+    )
+    .bind(trimmed)
+    .fetch_optional(pool)
+    .await
+    {
+        return row.get::<String, _>("proj_id");
+    }
+
+    trimmed.to_string()
+}
+
+async fn maybe_refresh_nav_from_sec(
+    state: &AppState,
+    raw_proj_id: &str,
+    has_local_data: bool,
+    is_exact_match: bool,
+    target_bound: &str,
+) -> Option<String> {
+    if state.api_key.is_empty() {
+        return None;
+    }
+
+    let trimmed = raw_proj_id.trim();
+    let sec_proj_id = resolve_sec_proj_id_for_nav(&state.pool, trimmed).await;
+
+    let max_db_date: Option<String> =
+        sqlx::query_scalar("SELECT MAX(nav_date) FROM fund_nav_history WHERE proj_id = ?1")
+            .bind(&sec_proj_id)
+            .fetch_optional(&state.pool)
+            .await
+            .ok()
+            .flatten();
+
+    let cooldown_elapsed = {
+        let map = SEC_ON_DEMAND_COOLDOWN.lock().await;
+        map.get(&sec_proj_id)
+            .is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(60))
+    };
+
+    if !should_refresh_nav_from_sec(
+        has_local_data,
+        is_exact_match,
+        target_bound,
+        max_db_date.as_deref(),
+        cooldown_elapsed,
+    ) {
+        return None;
+    }
+
+    {
+        let mut map = SEC_ON_DEMAND_COOLDOWN.lock().await;
+        map.insert(sec_proj_id.clone(), std::time::Instant::now());
+    }
+
+    let mut sec_client = crate::sec::SecClient::new(state.api_key.clone());
+    if let Ok(nav_items) = sec_client.get_fund_nav_history(&sec_proj_id).await
+        && !nav_items.is_empty()
+    {
+        let _ = Repository::upsert_nav_history(&state.pool, &sec_proj_id, &nav_items).await;
+        if sec_proj_id != trimmed {
+            let _ = Repository::upsert_nav_history(&state.pool, trimmed, &nav_items).await;
+        }
+        return Some(sec_proj_id);
+    }
+
+    None
+}
+
 /// GET /api/nav/by-date?proj_id=...&date=YYYY-MM-DD&fund_abbr=...
 pub async fn get_nav_by_date(
     Query(params): Query<NavByDateQuery>,
@@ -1755,48 +1860,30 @@ pub async fn get_nav_by_date(
     .await
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
-    // If not found in local history, on-demand fetch from SEC API!
-    if result.is_none() && !state.api_key.is_empty() {
-        let trimmed = params.proj_id.trim();
-        let alias_proj_id = sqlx::query_scalar::<_, String>(
-            "SELECT proj_id FROM fund_aliases WHERE UPPER(alias) = UPPER(?1) LIMIT 1",
-        )
-        .bind(trimmed)
-        .fetch_optional(&state.pool)
-        .await
-        .unwrap_or(None);
+    let has_local = result.is_some();
+    let is_exact = result.as_ref().is_some_and(|r| r.is_exact_date);
+    let today_ict = crate::cron::DailyNavScheduler::now_ict()
+        .format("%Y-%m-%d")
+        .to_string();
+    let target_bound = if params.date.as_str() <= today_ict.as_str() {
+        params.date.as_str()
+    } else {
+        today_ict.as_str()
+    };
 
-        let sec_proj_id = if let Some(pid) = alias_proj_id {
-            pid
-        } else if let Ok(Some(row)) = sqlx::query(
-            "SELECT proj_id FROM funds WHERE UPPER(proj_abbr_name) = UPPER(?1) OR proj_id = ?1 LIMIT 1",
-        )
-        .bind(trimmed)
-        .fetch_optional(&state.pool)
+    // Fetch on-demand from SEC API when missing OR when requested date is newer than cached DB max_nav_date
+    if maybe_refresh_nav_from_sec(&state, &params.proj_id, has_local, is_exact, target_bound)
         .await
-        {
-            row.get::<String, _>("proj_id")
-        } else {
-            trimmed.to_string()
-        };
-
-        let mut sec_client = crate::sec::SecClient::new(state.api_key.clone());
-        if let Ok(nav_items) = sec_client.get_fund_nav_history(&sec_proj_id).await
-            && !nav_items.is_empty()
-        {
-            let _ = Repository::upsert_nav_history(&state.pool, &sec_proj_id, &nav_items).await;
-            if sec_proj_id != trimmed {
-                let _ = Repository::upsert_nav_history(&state.pool, trimmed, &nav_items).await;
-            }
-            result = Repository::get_nav_by_date(
-                &state.pool,
-                &params.proj_id,
-                &params.date,
-                params.fund_abbr.as_deref(),
-            )
-            .await
-            .unwrap_or(None);
-        }
+        .is_some()
+    {
+        result = Repository::get_nav_by_date(
+            &state.pool,
+            &params.proj_id,
+            &params.date,
+            params.fund_abbr.as_deref(),
+        )
+        .await
+        .unwrap_or(result);
     }
 
     match result {
@@ -1832,50 +1919,34 @@ pub async fn get_nav_dates_for_month(
     .await
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
-    // If no NAV in local database, fetch on-demand from SEC API!
-    if result.is_empty() && !state.api_key.is_empty() {
-        let trimmed = params.proj_id.trim();
-        let alias_proj_id = sqlx::query_scalar::<_, String>(
-            "SELECT proj_id FROM fund_aliases WHERE UPPER(alias) = UPPER(?1) LIMIT 1",
-        )
-        .bind(trimmed)
-        .fetch_optional(&state.pool)
-        .await
-        .unwrap_or(None);
+    let today_ict = crate::cron::DailyNavScheduler::now_ict()
+        .format("%Y-%m-%d")
+        .to_string();
+    let month_end = format!("{}-31", params.month.trim());
+    let target_bound = if month_end.as_str() <= today_ict.as_str() {
+        month_end.as_str()
+    } else {
+        today_ict.as_str()
+    };
 
-        let sec_proj_id = if let Some(pid) = alias_proj_id {
-            pid
-        } else if let Ok(Some(row)) = sqlx::query(
-            "SELECT proj_id FROM funds WHERE UPPER(proj_abbr_name) = UPPER(?1) OR proj_id = ?1 LIMIT 1",
+    // Fetch on-demand from SEC API when month is empty OR month extends past DB max_nav_date
+    if let Some(sec_proj_id) = maybe_refresh_nav_from_sec(
+        &state,
+        &params.proj_id,
+        !result.is_empty(),
+        false,
+        target_bound,
+    )
+    .await
+        && let Ok(fresh) = Repository::get_nav_dates_for_month(
+            &state.pool,
+            &sec_proj_id,
+            &params.month,
+            params.fund_abbr.as_deref(),
         )
-        .bind(trimmed)
-        .fetch_optional(&state.pool)
         .await
-        {
-            row.get::<String, _>("proj_id")
-        } else {
-            trimmed.to_string()
-        };
-
-        let mut sec_client = crate::sec::SecClient::new(state.api_key.clone());
-        if let Ok(nav_items) = sec_client.get_fund_nav_history(&sec_proj_id).await
-            && !nav_items.is_empty()
-        {
-            let _ = Repository::upsert_nav_history(&state.pool, &sec_proj_id, &nav_items).await;
-            if sec_proj_id != trimmed {
-                let _ = Repository::upsert_nav_history(&state.pool, trimmed, &nav_items).await;
-            }
-            if let Ok(fresh) = Repository::get_nav_dates_for_month(
-                &state.pool,
-                &sec_proj_id,
-                &params.month,
-                params.fund_abbr.as_deref(),
-            )
-            .await
-            {
-                result = fresh;
-            }
-        }
+    {
+        result = fresh;
     }
 
     Ok(Json(serde_json::json!({
@@ -2220,5 +2291,44 @@ mod tests {
         assert_eq!(decoded["total_brokers"], 5);
         assert_eq!(decoded["tokens_used"]["total_tokens"], 150);
         assert_eq!(decoded["error_message"], "partial warning");
+    }
+
+    #[test]
+    fn test_should_refresh_nav_from_sec_triggers_for_missing_or_newer_dates() {
+        assert!(should_refresh_nav_from_sec(
+            false,
+            false,
+            "2026-12-04",
+            Some("2026-11-25"),
+            false
+        ));
+        assert!(should_refresh_nav_from_sec(
+            true,
+            false,
+            "2026-12-04",
+            Some("2026-11-25"),
+            true
+        ));
+        assert!(!should_refresh_nav_from_sec(
+            true,
+            false,
+            "2026-11-15",
+            Some("2026-11-25"),
+            true
+        ));
+        assert!(!should_refresh_nav_from_sec(
+            true,
+            true,
+            "2026-12-04",
+            Some("2026-11-25"),
+            true
+        ));
+        assert!(!should_refresh_nav_from_sec(
+            true,
+            false,
+            "2026-12-04",
+            Some("2026-11-25"),
+            false
+        ));
     }
 }
