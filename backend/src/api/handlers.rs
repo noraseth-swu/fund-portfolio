@@ -955,6 +955,19 @@ pub async fn update_user_settings(
 }
 
 /// POST /api/email/test-connection
+fn python_executable() -> &'static str {
+    if cfg!(windows) { "python" } else { "python3" }
+}
+
+fn resolve_db_path() -> String {
+    let db_url = std::env::var("DATABASE_URL").unwrap_or_else(|_| "sqlite:portfolio.db".to_string());
+    let trimmed = db_url
+        .strip_prefix("sqlite://")
+        .or_else(|| db_url.strip_prefix("sqlite:"))
+        .unwrap_or(&db_url);
+    trimmed.split('?').next().unwrap_or("portfolio.db").to_string()
+}
+
 pub async fn test_email_connection(
     auth: AuthUser,
     State(state): State<Arc<AppState>>,
@@ -975,7 +988,7 @@ pub async fn test_email_connection(
         .or(settings.gmail_app_password)
         .ok_or_else(|| (StatusCode::BAD_REQUEST, "กรุณากรอก Gmail App Password".to_string()))?;
 
-    let output = tokio::process::Command::new("python")
+    let output = tokio::process::Command::new(python_executable())
         .args([
             "scripts/email_harvester.py",
             "--action",
@@ -1087,7 +1100,8 @@ pub async fn start_email_sync(
     });
     let _ = tokio::fs::write("sync_progress.json", initial_progress.to_string()).await;
 
-    let child = tokio::process::Command::new("python")
+    let db_path = resolve_db_path();
+    let child = tokio::process::Command::new(python_executable())
         .args([
             "scripts/email_harvester.py",
             "--action",
@@ -1109,7 +1123,7 @@ pub async fn start_email_sync(
             "--national-id-last5",
             &national_id_last5,
             "--db-path",
-            "portfolio.db",
+            &db_path,
             "--gemini-api-key",
             &state.gemini_api_key,
             "--max-emails",
@@ -1422,7 +1436,8 @@ pub async fn sync_email_statements(
     let dob_year_be = settings.dob_year_be.unwrap_or_else(|| "2523".to_string());
     let national_id_last5 = settings.national_id_last5.unwrap_or_default();
 
-    let output = tokio::process::Command::new("python")
+    let db_path = resolve_db_path();
+    let output = tokio::process::Command::new(python_executable())
         .args([
             "scripts/email_harvester.py",
             "--action",
@@ -1444,7 +1459,7 @@ pub async fn sync_email_statements(
             "--national-id-last5",
             &national_id_last5,
             "--db-path",
-            "portfolio.db",
+            &db_path,
             "--gemini-api-key",
             &state.gemini_api_key,
             "--max-emails",
