@@ -100,6 +100,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   // Historical NAV Backfill State (Slice 30)
   interface BackfillStatus {
     is_running: boolean;
+    is_paused?: boolean;
+    is_completed?: boolean;
     total_funds: number;
     completed_funds: number;
     pending_funds: number;
@@ -171,19 +173,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     if (!backfillStatus) return;
     setBackfillLoading(true);
     try {
-      const endpoint = backfillStatus.is_running
-        ? '/api/nav/backfill/pause'
-        : '/api/nav/backfill/start';
+      const currentlyPaused = backfillStatus.is_paused ?? !backfillStatus.is_running;
+      const endpoint = currentlyPaused
+        ? '/api/nav/backfill/start'
+        : '/api/nav/backfill/pause';
       await fetch(endpoint, { method: 'POST' });
+      // รอให้ worker ตื่นและอัปเดต state เล็กน้อยก่อนดึง status
+      await new Promise((r) => setTimeout(r, 150));
       const res = await fetch('/api/nav/backfill/status');
       if (res.ok) {
         const data = await res.json();
         setBackfillStatus(data);
-        toast.success(
-          data.is_running
-            ? t('backfillResumed')
-            : t('backfillPaused')
-        );
+        const nowPaused = data.is_paused ?? !data.is_running;
+        toast.success(nowPaused ? t('backfillPaused') : t('backfillResumed'));
       }
     } catch (err: any) {
       toast.error(err.message || t('backfillToggleError'));
@@ -285,8 +287,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setSyncResult(null);
     setStatusMessage(null);
     try {
-      // Auto save latest values before syncing
+      // Auto save latest values AND master broker rules before syncing
       await updateUserSettings(settings);
+      if (brokerConfigs.length > 0) {
+        await updateEmailBrokerConfigs(brokerConfigs);
+      }
       await startEmailSync();
       setIsSyncTrackerOpen(true);
     } catch (e: any) {
@@ -670,48 +675,64 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   {t('navBackfillTitle')}
                 </h3>
               </div>
-              {backfillStatus && (
-                <div className="flex items-center gap-2">
-                  <span
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold ${
-                      backfillStatus.is_running
-                        ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800'
-                        : 'bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-300 dark:border-amber-800'
-                    }`}
-                  >
+              {backfillStatus && (() => {
+                const isCompleted =
+                  backfillStatus.is_completed ??
+                  (backfillStatus.total_funds > 0 &&
+                    backfillStatus.pending_funds === 0 &&
+                    backfillStatus.failed_funds === 0);
+                const isPaused = backfillStatus.is_paused ?? !backfillStatus.is_running;
+                return (
+                  <div className="flex items-center gap-2">
                     <span
-                      className={`w-2 h-2 rounded-full ${
-                        backfillStatus.is_running
-                          ? 'bg-emerald-500 animate-pulse'
-                          : 'bg-amber-500'
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold ${
+                        isCompleted || backfillStatus.is_running
+                          ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800'
+                          : 'bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-300 dark:border-amber-800'
                       }`}
-                    />
-                    {backfillStatus.is_running ? t('backfillRunning') : t('backfillPausedStatus')}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={handleToggleBackfill}
-                    disabled={backfillLoading}
-                    className={`px-3 py-1 text-xs rounded-lg font-semibold flex items-center gap-1.5 transition cursor-pointer ${
-                      backfillStatus.is_running
-                        ? 'bg-amber-100 hover:bg-amber-200 dark:bg-amber-900/40 dark:hover:bg-amber-900/60 text-amber-800 dark:text-amber-200'
-                        : 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm'
-                    }`}
-                  >
-                    {backfillStatus.is_running ? (
-                      <>
-                        <Pause className="w-3.5 h-3.5" />
-                        <span>{t('pauseBackfill')}</span>
-                      </>
-                    ) : (
-                      <>
-                        <Play className="w-3.5 h-3.5" />
-                        <span>{t('resumeBackfill')}</span>
-                      </>
+                    >
+                      <span
+                        className={`w-2 h-2 rounded-full ${
+                          isCompleted
+                            ? 'bg-emerald-500'
+                            : backfillStatus.is_running
+                            ? 'bg-emerald-500 animate-pulse'
+                            : 'bg-amber-500'
+                        }`}
+                      />
+                      {isCompleted
+                        ? t('backfillCompletedStatus')
+                        : isPaused
+                        ? t('backfillPausedStatus')
+                        : t('backfillRunning')}
+                    </span>
+                    {!isCompleted && (
+                      <button
+                        type="button"
+                        onClick={handleToggleBackfill}
+                        disabled={backfillLoading}
+                        className={`px-3 py-1 text-xs rounded-lg font-semibold flex items-center gap-1.5 transition cursor-pointer ${
+                          !isPaused
+                            ? 'bg-amber-100 hover:bg-amber-200 dark:bg-amber-900/40 dark:hover:bg-amber-900/60 text-amber-800 dark:text-amber-200'
+                            : 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm'
+                        }`}
+                      >
+                        {!isPaused ? (
+                          <>
+                            <Pause className="w-3.5 h-3.5" />
+                            <span>{t('pauseBackfill')}</span>
+                          </>
+                        ) : (
+                          <>
+                            <Play className="w-3.5 h-3.5" />
+                            <span>{t('resumeBackfill')}</span>
+                          </>
+                        )}
+                      </button>
                     )}
-                  </button>
-                </div>
-              )}
+                  </div>
+                );
+              })()}
             </div>
 
             {backfillStatus && (

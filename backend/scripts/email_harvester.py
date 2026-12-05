@@ -157,8 +157,8 @@ def load_master_broker_configs(db_conn=None):
                         "ai_prompt_variant": r[8] or "DEFAULT",
                     })
                 return configs
-        except Exception:
-            pass
+        except Exception as e:
+            logger.warning(f"Could not load email_broker_configs from SQLite: {e}")
 
     config_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config", "email_sync_brokers.json")
     if os.path.exists(config_path):
@@ -1131,8 +1131,8 @@ def insert_pending(conn, user_id, sync_batch_id, platform, raw_fund_name, tx, so
                             units = math.floor((total_amount / unit_price) * 10000) / 10000
                 else:
                     nav_source = "SEC_HISTORY"
-        except Exception:
-            pass
+        except Exception as e:
+            logger.warning(f"Could not load email_broker_configs from SQLite: {e}")
     elif unit_price > 0 and total_amount > 0 and units > 0:
         calc_price = total_amount / units
         if unit_price > 500.0 or abs(units * unit_price - total_amount) > max(10.0, 0.1 * total_amount):
@@ -1432,6 +1432,26 @@ def sync_gmail(user_id, gmail_account, app_password, dob_day, dob_month, dob_yea
                 senders.append((b_key, s_email, b))
 
         if not senders:
+            if master_brokers:
+                logger.info("All brokers are disabled in Master Broker Rules. Skipping IMAP scan.")
+                progress_state["total_brokers"] = 0
+                progress_state["completed"] = True
+                progress_state["is_running"] = False
+                progress_state["status_text"] = "ไม่ได้เปิดใช้งานโบรกเกอร์ใดใน Master Broker Rules"
+                try:
+                    with open("sync_progress.json", "w", encoding="utf-8") as pf:
+                        json.dump(progress_state, pf, ensure_ascii=False)
+                except Exception as pe:
+                    logger.warning(f"Failed to write sync_progress.json: {pe}")
+                return {
+                    "success": True,
+                    "emails_scanned": 0,
+                    "attachments_found": 0,
+                    "transactions_inserted": 0,
+                    "transactions_skipped": 0,
+                    "details": ["No brokers enabled"],
+                    "usage": {"prompt_tokens": 0, "candidates_tokens": 0, "total_tokens": 0},
+                }
             senders = [
                 ("TTB", "estatement@eservice.ttbbank.com", {}),
                 ("DIME", "no-reply@dime.co.th", {}),

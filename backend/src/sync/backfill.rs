@@ -4,11 +4,12 @@ use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Notify};
 use tokio::time::sleep;
 
 static IS_RUNNING: AtomicBool = AtomicBool::new(false);
 static SHOULD_RUN: AtomicBool = AtomicBool::new(true);
+static WAKE_NOTIFY: LazyLock<Notify> = LazyLock::new(Notify::new);
 
 static CURRENT_FUND_INFO: LazyLock<Arc<Mutex<Option<(String, Option<String>)>>>> =
     LazyLock::new(|| Arc::new(Mutex::new(None)));
@@ -23,6 +24,8 @@ pub struct FailedFundSample {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BackfillStatus {
     pub is_running: bool,
+    pub is_paused: bool,
+    pub is_completed: bool,
     pub total_funds: i64,
     pub completed_funds: i64,
     pub pending_funds: i64,
@@ -54,7 +57,10 @@ impl BackfillService {
                     IS_RUNNING.store(false, Ordering::Relaxed);
                     let mut lock = CURRENT_FUND_INFO.lock().await;
                     *lock = None;
-                    sleep(Duration::from_secs(3)).await;
+                    tokio::select! {
+                        _ = sleep(Duration::from_secs(3)) => {}
+                        _ = WAKE_NOTIFY.notified() => {}
+                    }
                     continue;
                 }
 
@@ -242,7 +248,10 @@ impl BackfillService {
                         tracing::info!(
                             "[Historical NAV Backfill] All registered funds backfilled successfully! Sleeping for 1 hour..."
                         );
-                        sleep(Duration::from_secs(3600)).await;
+                        tokio::select! {
+                            _ = sleep(Duration::from_secs(3600)) => {}
+                            _ = WAKE_NOTIFY.notified() => {}
+                        }
                     }
                     Err(e) => {
                         tracing::error!("[Historical NAV Backfill] Database query error: {}", e);
@@ -324,8 +333,13 @@ impl BackfillService {
             None => (None, None),
         };
 
+        let is_paused = !SHOULD_RUN.load(Ordering::Relaxed);
+        let is_completed = total_funds > 0 && pending_funds == 0 && failed_funds == 0;
+
         Ok(BackfillStatus {
             is_running,
+            is_paused,
+            is_completed,
             total_funds,
             completed_funds,
             pending_funds,
@@ -342,6 +356,7 @@ impl BackfillService {
     /// สั่งให้ระบบเริ่มหรือกลับมาทำงานต่อ
     pub fn resume() {
         SHOULD_RUN.store(true, Ordering::Relaxed);
+        WAKE_NOTIFY.notify_one();
     }
 
     /// สั่งพักการทำงานชั่วคราว
