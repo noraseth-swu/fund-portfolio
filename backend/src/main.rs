@@ -120,6 +120,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         .trim()
         .trim_matches('"')
         .trim_matches('\'')
+        .trim_start_matches('=')
+        .trim()
         .to_string();
     if !gemini_api_key.is_empty() {
         tracing::info!("[✓] Gemini AI Statement Parser is configured and active.");
