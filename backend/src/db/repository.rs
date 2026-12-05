@@ -3006,30 +3006,29 @@ impl Repository {
     pub async fn get_market_sync_coverage(
         pool: &DbPool,
     ) -> Result<MarketSyncCoverageReport, Box<dyn std::error::Error + Send + Sync>> {
-        let total_master_funds: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sec_funds_master")
+        let total_master_funds: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM funds")
             .fetch_one(pool)
             .await
             .unwrap_or(0);
 
-        let total_share_classes: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sec_share_classes")
+        let total_share_classes: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM fund_metadata")
             .fetch_one(pool)
             .await
             .unwrap_or(0);
 
-        let funds_with_nav: i64 = sqlx::query_scalar(
-            "SELECT COUNT(DISTINCT m.proj_id) FROM sec_funds_master m INNER JOIN nav_history n ON n.proj_id = m.proj_id",
-        )
-        .fetch_one(pool)
-        .await
-        .unwrap_or(0);
+        let funds_with_nav: i64 =
+            sqlx::query_scalar("SELECT COUNT(DISTINCT proj_id) FROM fund_nav_history")
+                .fetch_one(pool)
+                .await
+                .unwrap_or(0);
 
-        let total_nav_records: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM nav_history")
+        let total_nav_records: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM fund_nav_history")
             .fetch_one(pool)
             .await
             .unwrap_or(0);
 
         let (min_nav_date, max_nav_date): (Option<String>, Option<String>) =
-            sqlx::query_as("SELECT MIN(nav_date), MAX(nav_date) FROM nav_history")
+            sqlx::query_as("SELECT MIN(nav_date), MAX(nav_date) FROM fund_nav_history")
                 .fetch_one(pool)
                 .await
                 .unwrap_or((None, None));
@@ -3074,7 +3073,7 @@ impl Repository {
         let top_amcs: Vec<MarketCoverageAmcStat> = sqlx::query_as::<_, (String, i64)>(
             r#"
             SELECT amc_short, COUNT(*) AS cnt
-            FROM sec_funds_master
+            FROM fund_metadata
             WHERE amc_short IS NOT NULL AND amc_short != ''
             GROUP BY amc_short
             ORDER BY cnt DESC, amc_short ASC
