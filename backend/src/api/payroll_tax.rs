@@ -45,6 +45,8 @@ pub struct PayrollRecord {
 #[derive(Debug, Deserialize)]
 pub struct YearQuery {
     pub year: Option<i32>,
+    pub project: Option<bool>,
+    pub expected_bonus: Option<f64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -224,6 +226,8 @@ pub struct TaxSummaryResponse {
     pub tax_year: i32,
     pub months_recorded: usize,
     pub is_projected: bool,
+    pub projected_months_added: usize,
+    pub expected_bonus: f64,
     pub payroll_totals: PayrollYtdTotals,
     pub profile: TaxProfile,
     pub portfolio_purchases: PortfolioTaxPurchases,
@@ -1027,7 +1031,13 @@ pub async fn get_tax_summary(
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
-    let totals = summarize_payroll_records(&records, profile.annualize_projection);
+    let use_projection = query.project.unwrap_or(profile.annualize_projection);
+    let extra_bonus = query.expected_bonus.unwrap_or(0.0).max(0.0);
+    let mut totals = summarize_payroll_records(&records, use_projection);
+    if extra_bonus > 0.0 {
+        totals.bonus = round2(totals.bonus + extra_bonus);
+        totals.total_income_40_1 = round2(totals.gross_salary + totals.bonus + totals.other_income);
+    }
     let portfolio_purchases = load_portfolio_tax_purchases(&state.pool, &auth.user_id, year).await;
 
     let empty_portfolio = PortfolioTaxPurchases {
@@ -1039,10 +1049,15 @@ pub async fn get_tax_summary(
     let (income_tax_baseline, _) = calculate_thai_pit(&totals, &profile, &empty_portfolio);
     let (with_portfolio, quotas) = calculate_thai_pit(&totals, &profile, &portfolio_purchases);
 
+    let is_projected = use_projection && !records.is_empty() && records.len() < 12;
+    let projected_months_added = if is_projected { 12 - records.len() } else { 0 };
+
     Ok(Json(TaxSummaryResponse {
         tax_year: year,
         months_recorded: records.len(),
-        is_projected: profile.annualize_projection && !records.is_empty() && records.len() < 12,
+        is_projected,
+        projected_months_added,
+        expected_bonus: round2(extra_bonus),
         payroll_totals: totals,
         profile,
         portfolio_purchases,

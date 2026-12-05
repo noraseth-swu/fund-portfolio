@@ -97,9 +97,11 @@ export const PayrollTaxPage: React.FC<Props> = ({ isPrivacyMode = false, onBack 
   const [showAllowancesEditor, setShowAllowancesEditor] = useState(false);
   const [savingProfile, setSavingProfile] = useState(false);
 
-  // What-If Simulator
+  // What-If Simulator & Full-Year Forecast
   const [extraRmf, setExtraRmf] = useState<number>(0);
   const [extraThaiEsg, setExtraThaiEsg] = useState<number>(0);
+  const [forecastEnabled, setForecastEnabled] = useState<boolean>(true);
+  const [expectedBonus, setExpectedBonus] = useState<number>(0);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -116,7 +118,10 @@ export const PayrollTaxPage: React.FC<Props> = ({ isPrivacyMode = false, onBack 
     try {
       const [recRes, sumRes] = await Promise.all([
         getPayrollRecords(taxYear),
-        getTaxSummary(taxYear),
+        getTaxSummary(taxYear, {
+          project: forecastEnabled,
+          expectedBonus,
+        }),
       ]);
       setRecords(recRes.records || []);
       setSummary(sumRes);
@@ -126,7 +131,7 @@ export const PayrollTaxPage: React.FC<Props> = ({ isPrivacyMode = false, onBack 
     } finally {
       setLoading(false);
     }
-  }, [taxYear, toast]);
+  }, [taxYear, forecastEnabled, expectedBonus, toast]);
 
   useEffect(() => {
     loadAll();
@@ -543,6 +548,51 @@ export const PayrollTaxPage: React.FC<Props> = ({ isPrivacyMode = false, onBack 
                 <span>{t('payrollAllowancesEditTitle')}</span>
               </button>
             </div>
+
+            {/* Full-Year Tax Forecast Banner */}
+            {summary.months_recorded > 0 && summary.months_recorded < 12 && (
+              <div className="p-3.5 rounded-xl border border-indigo-200 dark:border-indigo-800/60 bg-indigo-50/50 dark:bg-indigo-950/20 space-y-2.5 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="font-bold text-indigo-800 dark:text-indigo-300">
+                      {t('payrollForecastTitle')}
+                    </div>
+                    <div className="text-[11px] text-slate-600 dark:text-slate-400">
+                      {summary.is_projected
+                        ? t('payrollForecastBadge', {
+                            recorded: summary.months_recorded,
+                            added: summary.projected_months_added ?? 12 - summary.months_recorded,
+                          })
+                        : t('payrollForecastYtdBadge', { recorded: summary.months_recorded })}
+                    </div>
+                  </div>
+                  <label className="inline-flex items-center gap-1.5 font-semibold text-indigo-700 dark:text-indigo-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={forecastEnabled}
+                      onChange={(e) => setForecastEnabled(e.target.checked)}
+                    />
+                    <span>{t('payrollProjectRemainingLabel')}</span>
+                  </label>
+                </div>
+
+                {forecastEnabled && (
+                  <label className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-indigo-200/70 dark:border-indigo-800/40">
+                    <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                      {t('payrollForecastExpectedBonus')}
+                    </span>
+                    <input
+                      type="number"
+                      min={0}
+                      step={5000}
+                      value={expectedBonus}
+                      onChange={(e) => setExpectedBonus(Math.max(0, Number(e.target.value) || 0))}
+                      className="w-40 px-2.5 py-1 rounded-lg border border-indigo-200 dark:border-indigo-700 bg-white dark:bg-slate-900 font-mono text-xs text-right"
+                    />
+                  </label>
+                )}
+              </div>
+            )}
 
             {showAllowancesEditor && profileDraft && (
               <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 space-y-3">

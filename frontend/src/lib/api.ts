@@ -1115,6 +1115,8 @@ export interface TaxSummaryResponse {
   tax_year: number;
   months_recorded: number;
   is_projected: boolean;
+  projected_months_added?: number;
+  expected_bonus?: number;
   payroll_totals: PayrollYtdTotals;
   profile: TaxProfile;
   portfolio_purchases: { rmf_amount: number; thai_esg_amount: number; ssf_amount: number };
@@ -1184,8 +1186,16 @@ export async function deletePayrollRecord(id: string): Promise<{ success: boolea
   return res.json();
 }
 
-export async function getTaxSummary(year: number): Promise<TaxSummaryResponse> {
-  const res = await authFetch(`${API_BASE}/tax/summary?year=${year}`);
+export async function getTaxSummary(
+  year: number,
+  options?: { project?: boolean; expectedBonus?: number }
+): Promise<TaxSummaryResponse> {
+  const params = new URLSearchParams({ year: String(year) });
+  if (typeof options?.project === 'boolean') params.set('project', String(options.project));
+  if (options?.expectedBonus && options.expectedBonus > 0) {
+    params.set('expected_bonus', String(options.expectedBonus));
+  }
+  const res = await authFetch(`${API_BASE}/tax/summary?${params.toString()}`);
   if (!res.ok) throw new Error('Failed to load tax summary');
   return res.json();
 }
