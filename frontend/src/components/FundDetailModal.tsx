@@ -207,7 +207,11 @@ export const FundDetailModal: React.FC<Props> = ({
       className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/80 backdrop-blur-sm animate-fade-in"
       role="dialog"
       aria-modal="true"
-      aria-label={fund?.fund_class_name || activeProjId}
+      aria-label={
+        fund?.fund_class_name && fund.fund_class_name.toLowerCase() !== 'main'
+          ? fund.fund_class_name
+          : fund?.proj_abbr_name || activeProjId
+      }
     >
       <div className="relative w-full max-w-5xl max-h-[94vh] flex flex-col bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl overflow-hidden">
         {/* Header */}
@@ -215,7 +219,9 @@ export const FundDetailModal: React.FC<Props> = ({
           <div className="min-w-0 space-y-1.5">
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-white tracking-tight">
-                {fund?.fund_class_name || fund?.proj_abbr_name || activeClass || activeProjId}
+                {fund?.fund_class_name && fund.fund_class_name.toLowerCase() !== 'main'
+                  ? fund.fund_class_name
+                  : fund?.proj_abbr_name || activeClass || activeProjId}
               </h2>
               {fund?.amc_short && (
                 <span className="px-2 py-0.5 rounded-md text-[11px] font-bold bg-indigo-50 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
@@ -669,7 +675,11 @@ export const FundDetailModal: React.FC<Props> = ({
                               >
                                 <td className="p-3 font-bold text-slate-900 dark:text-white">
                                   <div className="flex items-center gap-2">
-                                    <span>{sc.fund_class_name}</span>
+                                    <span>
+                                      {sc.fund_class_name.toLowerCase() === 'main'
+                                        ? fund?.proj_abbr_name || sc.fund_class_name
+                                        : sc.fund_class_name}
+                                    </span>
                                     {isCurrent && (
                                       <span className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-600 text-white">
                                         {t('currentClassBadge')}

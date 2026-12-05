@@ -725,7 +725,11 @@ export const FundExplorerPage: React.FC<Props> = ({ onBack, onBuyFund }) => {
                 </tr>
               ) : (
                 items.map((item) => {
-                  const fundLabel = item.fund_class_name || item.proj_abbr_name || item.proj_id;
+                  const isMainClass =
+                    !item.fund_class_name || item.fund_class_name.toLowerCase() === 'main';
+                  const fundLabel = isMainClass
+                    ? item.proj_abbr_name || item.proj_id
+                    : item.fund_class_name;
                   const subName =
                     locale === 'th'
                       ? item.proj_name_th || item.proj_name_en
