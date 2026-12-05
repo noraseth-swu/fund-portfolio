@@ -756,31 +756,37 @@ Return ONLY valid JSON matching:
         }
     });
 
-    let client = reqwest::Client::new();
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(45))
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new());
     let res = client
         .post(&url)
         .json(&request_body)
         .send()
         .await
         .map_err(|e| {
-            (
-                StatusCode::BAD_GATEWAY,
-                format!("Gemini request failed: {}", e),
-            )
+            let msg = format!("Gemini request failed: {}", e);
+            tracing::error!("[PayrollParse] {}", msg);
+            sentry::capture_message(&msg, sentry::Level::Error);
+            (StatusCode::BAD_GATEWAY, msg)
         })?;
 
     if !res.status().is_success() {
+        let status = res.status();
         let err_body = res.text().await.unwrap_or_default();
-        return Err((
-            StatusCode::BAD_GATEWAY,
-            format!("Gemini error: {}", err_body),
-        ));
+        let msg = format!("Gemini error ({}): {}", status, err_body);
+        tracing::error!("[PayrollParse] {}", msg);
+        sentry::capture_message(&msg, sentry::Level::Error);
+        return Err((StatusCode::BAD_GATEWAY, msg));
     }
 
-    let resp_json: serde_json::Value = res
-        .json()
-        .await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let resp_json: serde_json::Value = res.json().await.map_err(|e| {
+        let msg = format!("Failed to decode Gemini response JSON: {}", e);
+        tracing::error!("[PayrollParse] {}", msg);
+        sentry::capture_message(&msg, sentry::Level::Error);
+        (StatusCode::INTERNAL_SERVER_ERROR, msg)
+    })?;
 
     let raw_text = resp_json["candidates"][0]["content"]["parts"][0]["text"]
         .as_str()
@@ -794,10 +800,10 @@ Return ONLY valid JSON matching:
         .trim();
 
     let draft: ParsedPayrollDraft = serde_json::from_str(cleaned).map_err(|e| {
-        (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            format!("Failed to parse Gemini JSON: {} ({})", e, cleaned),
-        )
+        let msg = format!("Failed to parse Gemini JSON: {} ({})", e, cleaned);
+        tracing::error!("[PayrollParse] {}", msg);
+        sentry::capture_message(&msg, sentry::Level::Error);
+        (StatusCode::UNPROCESSABLE_ENTITY, msg)
     })?;
 
     Ok(Json(serde_json::json!({

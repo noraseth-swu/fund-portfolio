@@ -29,6 +29,7 @@ import {
 import { extractTextFromPdf, arrayBufferToBase64 } from '../lib/pdfParser';
 import { useI18n } from '../lib/i18n';
 import { useToast } from '../lib/toast';
+import * as Sentry from '@sentry/react';
 import { PasswordPromptCard } from './import/PasswordPromptCard';
 
 interface Props {
@@ -177,6 +178,7 @@ export const PayrollTaxPage: React.FC<Props> = ({ isPrivacyMode = false, onBack 
         }
       }
     } catch (err: any) {
+      Sentry.captureException(err);
       toast.error(err.message || 'Failed to parse payroll slip');
     } finally {
       setParsing(false);
