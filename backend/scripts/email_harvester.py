@@ -839,11 +839,14 @@ def extract_transactions_with_gemini(text_content, api_key):
     
     import time
     for model_name in candidate_models:
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
         req = urllib.request.Request(
             url,
             data=json.dumps(payload).encode("utf-8"),
-            headers={"Content-Type": "application/json"}
+            headers={
+                "Content-Type": "application/json",
+                "x-goog-api-key": api_key.strip().strip('"').strip("'"),
+            },
         )
         for attempt in range(3):
             try:

@@ -691,8 +691,8 @@ pub async fn parse_statement(
     let model =
         std::env::var("GEMINI_MODEL").unwrap_or_else(|_| "gemini-3-flash-preview".to_string());
     let url = format!(
-        "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent?key={}",
-        model, state.gemini_api_key
+        "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent",
+        model
     );
 
     let system_instructions = r#"Precision financial statement parser for Thai Mutual Funds (KBank, SCBAM, ttb, Dime!, InnovestX, Krungsri, BBLAM, etc.).
@@ -752,6 +752,7 @@ Return empty array [] if no transactions found."#;
 
     let res = client
         .post(&url)
+        .header("x-goog-api-key", &state.gemini_api_key)
         .json(&request_body)
         .send()
         .await

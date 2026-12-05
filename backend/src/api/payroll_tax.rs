@@ -743,8 +743,8 @@ Return ONLY valid JSON matching:
     let model =
         std::env::var("GEMINI_MODEL").unwrap_or_else(|_| "gemini-3-flash-preview".to_string());
     let url = format!(
-        "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent?key={}",
-        model, state.gemini_api_key
+        "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent",
+        model
     );
 
     let request_body = serde_json::json!({
@@ -762,6 +762,7 @@ Return ONLY valid JSON matching:
         .unwrap_or_else(|_| reqwest::Client::new());
     let res = client
         .post(&url)
+        .header("x-goog-api-key", &state.gemini_api_key)
         .json(&request_body)
         .send()
         .await
