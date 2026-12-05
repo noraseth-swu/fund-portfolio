@@ -115,7 +115,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     crate::sync::BackfillService::start_background_worker(pool.clone(), api_key.clone());
 
     // 4. Create Axum Router & App State
-    let gemini_api_key = env::var("GEMINI_API_KEY").unwrap_or_default();
+    let gemini_api_key = env::var("GEMINI_API_KEY")
+        .unwrap_or_default()
+        .trim()
+        .trim_matches('"')
+        .trim_matches('\'')
+        .to_string();
     if !gemini_api_key.is_empty() {
         tracing::info!("[✓] Gemini AI Statement Parser is configured and active.");
     } else {
