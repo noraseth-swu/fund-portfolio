@@ -1138,6 +1138,11 @@ export async function parsePayrollSlip(payload: {
   });
   if (!res.ok) {
     const err = await res.text();
+    if (err.trim().startsWith('<')) {
+      throw new Error(
+        `Server gateway error (${res.status}) — backend may be restarting or unreachable. Please try again.`
+      );
+    }
     throw new Error(err || 'Failed to parse payroll slip');
   }
   return res.json();

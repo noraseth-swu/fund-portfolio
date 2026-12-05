@@ -174,6 +174,7 @@ pub fn create_router(state: Arc<AppState>) -> Router {
             post(handlers::reset_email_brokers),
         )
         .layer(TraceLayer::new_for_http())
+        .layer(axum::extract::DefaultBodyLimit::max(25 * 1024 * 1024))
         .layer(cors)
         .with_state(state);
 

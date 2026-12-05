@@ -57,18 +57,35 @@ pub struct ParsePayrollRequest {
     pub mime_type: Option<String>,
 }
 
+fn de_null_f64<'de, D>(deserializer: D) -> Result<f64, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let opt = Option::<f64>::deserialize(deserializer)?;
+    Ok(opt.unwrap_or(0.0))
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct ParsedPayrollDraft {
     pub pay_month: String,
     pub employer_name: Option<String>,
+    #[serde(default, deserialize_with = "de_null_f64")]
     pub gross_salary: f64,
+    #[serde(default, deserialize_with = "de_null_f64")]
     pub bonus: f64,
+    #[serde(default, deserialize_with = "de_null_f64")]
     pub other_income: f64,
+    #[serde(default, deserialize_with = "de_null_f64")]
     pub tax_withheld: f64,
+    #[serde(default, deserialize_with = "de_null_f64")]
     pub social_security: f64,
+    #[serde(default, deserialize_with = "de_null_f64")]
     pub pvd_employee: f64,
+    #[serde(default, deserialize_with = "de_null_f64")]
     pub pvd_employer: f64,
+    #[serde(default, deserialize_with = "de_null_f64")]
     pub other_deductions: f64,
+    #[serde(default, deserialize_with = "de_null_f64")]
     pub net_pay: f64,
     #[serde(default)]
     pub line_items: Vec<PayrollLineItem>,
