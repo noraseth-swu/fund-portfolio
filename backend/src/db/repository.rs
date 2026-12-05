@@ -2998,6 +2998,111 @@ impl Repository {
         })
     }
 
+    /// สรุปข้อมูลความครอบคลุมการ Sync กองทุนและช่วงวันที่ของ NAV ในฐานข้อมูลตลาด
+    pub async fn get_market_sync_coverage(
+        pool: &DbPool,
+    ) -> Result<MarketSyncCoverageReport, Box<dyn std::error::Error + Send + Sync>> {
+        let total_master_funds: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sec_funds_master")
+            .fetch_one(pool)
+            .await
+            .unwrap_or(0);
+
+        let total_share_classes: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sec_share_classes")
+            .fetch_one(pool)
+            .await
+            .unwrap_or(0);
+
+        let funds_with_nav: i64 = sqlx::query_scalar(
+            "SELECT COUNT(DISTINCT m.proj_id) FROM sec_funds_master m INNER JOIN nav_history n ON n.proj_id = m.proj_id",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap_or(0);
+
+        let total_nav_records: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM nav_history")
+            .fetch_one(pool)
+            .await
+            .unwrap_or(0);
+
+        let (min_nav_date, max_nav_date): (Option<String>, Option<String>) =
+            sqlx::query_as("SELECT MIN(nav_date), MAX(nav_date) FROM nav_history")
+                .fetch_one(pool)
+                .await
+                .unwrap_or((None, None));
+
+        let last_market_sync: Option<String> = sqlx::query_scalar(
+            r#"
+            SELECT COALESCE(completed_at, triggered_at)
+            FROM scheduled_sync_logs
+            WHERE job_name = 'MARKET_SNAPSHOT_SYNC' AND status = 'SUCCESS'
+            ORDER BY id DESC
+            LIMIT 1
+            "#,
+        )
+        .fetch_optional(pool)
+        .await
+        .unwrap_or(None);
+
+        let backfill_total_funds: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM nav_backfill_progress")
+                .fetch_one(pool)
+                .await
+                .unwrap_or(0);
+        let backfill_completed_funds: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM nav_backfill_progress WHERE status = 'COMPLETED'",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap_or(0);
+        let backfill_pending_funds: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM nav_backfill_progress WHERE status IN ('PENDING', 'IN_PROGRESS')",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap_or(0);
+        let backfill_failed_funds: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM nav_backfill_progress WHERE status = 'FAILED'",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap_or(0);
+
+        let top_amcs: Vec<MarketCoverageAmcStat> = sqlx::query_as::<_, (String, i64)>(
+            r#"
+            SELECT amc_short, COUNT(*) AS cnt
+            FROM sec_funds_master
+            WHERE amc_short IS NOT NULL AND amc_short != ''
+            GROUP BY amc_short
+            ORDER BY cnt DESC, amc_short ASC
+            LIMIT 12
+            "#,
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(amc_short, fund_count)| MarketCoverageAmcStat {
+            amc_short,
+            fund_count,
+        })
+        .collect();
+
+        Ok(MarketSyncCoverageReport {
+            total_master_funds,
+            total_share_classes,
+            funds_with_nav,
+            total_nav_records,
+            min_nav_date,
+            max_nav_date,
+            last_market_sync,
+            backfill_total_funds,
+            backfill_completed_funds,
+            backfill_pending_funds,
+            backfill_failed_funds,
+            top_amcs,
+        })
+    }
+
     /// Fetch full details, share classes, Total Return NAV history, dividends,
     /// Master Fund peers, and user holding summary for a single `proj_id`.
     pub async fn get_market_fund_detail(
@@ -3481,6 +3586,28 @@ pub struct MarketFundsResponse {
     pub facets: MarketFacets,
     pub concentration_alerts: Vec<ConcentrationAlert>,
     pub last_market_sync: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MarketCoverageAmcStat {
+    pub amc_short: String,
+    pub fund_count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MarketSyncCoverageReport {
+    pub total_master_funds: i64,
+    pub total_share_classes: i64,
+    pub funds_with_nav: i64,
+    pub total_nav_records: i64,
+    pub min_nav_date: Option<String>,
+    pub max_nav_date: Option<String>,
+    pub last_market_sync: Option<String>,
+    pub backfill_total_funds: i64,
+    pub backfill_completed_funds: i64,
+    pub backfill_pending_funds: i64,
+    pub backfill_failed_funds: i64,
+    pub top_amcs: Vec<MarketCoverageAmcStat>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

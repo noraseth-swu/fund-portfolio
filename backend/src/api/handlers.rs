@@ -2293,6 +2293,17 @@ pub async fn start_market_backfill(
     Ok(Json(status))
 }
 
+/// GET /api/market/coverage
+pub async fn get_market_coverage(
+    _auth: AuthUser,
+    State(state): State<Arc<AppState>>,
+) -> Result<impl IntoResponse, (StatusCode, String)> {
+    let report = Repository::get_market_sync_coverage(&state.pool)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(report))
+}
+
 /// GET /api/market/backfill/status
 pub async fn get_market_backfill_status(_auth: AuthUser) -> impl IntoResponse {
     let status = crate::sync::MarketSyncService::get_backfill_status().await;

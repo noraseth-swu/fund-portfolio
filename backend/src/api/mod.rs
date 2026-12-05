@@ -102,6 +102,7 @@ pub fn create_router(state: Arc<AppState>) -> Router {
         .route("/api/funds/sync", post(handlers::trigger_sync))
         // Market Explorer & Intelligence (Slice 37.3)
         .route("/api/market/funds", get(handlers::get_market_funds))
+        .route("/api/market/coverage", get(handlers::get_market_coverage))
         .route(
             "/api/market/funds/{proj_id}",
             get(handlers::get_market_fund_detail),

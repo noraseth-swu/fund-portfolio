@@ -15,16 +15,20 @@ import {
   ArrowLeft,
   ChevronLeft,
   ChevronRight,
+  Info,
+  Calendar,
 } from 'lucide-react';
 import {
   getMarketFunds,
   triggerMarketSync,
   startMarketBackfill,
   getMarketBackfillStatus,
+  getMarketSyncCoverage,
   type MarketFundItem,
   type MarketFundsFacets,
   type ConcentrationAlert,
   type MarketBackfillStatus,
+  type MarketSyncCoverageReport,
 } from '../lib/api';
 import { useI18n } from '../lib/i18n';
 import { useToast } from '../lib/toast';
@@ -109,6 +113,11 @@ export const FundExplorerPage: React.FC<Props> = ({ onBack, onBuyFund }) => {
   const [backfillRange, setBackfillRange] = useState<'1Y' | '3Y' | 'ALL'>('1Y');
   const [backfillStatus, setBackfillStatus] = useState<MarketBackfillStatus | null>(null);
   const [startingBackfill, setStartingBackfill] = useState(false);
+
+  // Sync Coverage Report Modal
+  const [coverageOpen, setCoverageOpen] = useState(false);
+  const [coverageLoading, setCoverageLoading] = useState(false);
+  const [coverageReport, setCoverageReport] = useState<MarketSyncCoverageReport | null>(null);
 
   // Detail Modal
   const [detailTarget, setDetailTarget] = useState<{ projId: string; fundClass: string } | null>(null);
@@ -216,6 +225,19 @@ export const FundExplorerPage: React.FC<Props> = ({ onBack, onBuyFund }) => {
     }
   };
 
+  const handleOpenCoverageModal = async () => {
+    setCoverageOpen(true);
+    setCoverageLoading(true);
+    try {
+      const report = await getMarketSyncCoverage();
+      setCoverageReport(report);
+    } catch {
+      toast.error(t('syncCoverageError'));
+    } finally {
+      setCoverageLoading(false);
+    }
+  };
+
   const handleSort = (col: string) => {
     if (sortBy === col) {
       setSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'));
@@ -289,9 +311,15 @@ export const FundExplorerPage: React.FC<Props> = ({ onBack, onBuyFund }) => {
                 <Compass className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
                 <span>{t('fundExplorerTitle')}</span>
               </h1>
-              <span className="px-2.5 py-0.5 rounded-full text-xs font-mono font-bold bg-indigo-50 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
-                {t('marketTotalFunds', { n: total.toLocaleString() })}
-              </span>
+              <button
+                type="button"
+                onClick={handleOpenCoverageModal}
+                title={t('viewSyncCoverageTooltip')}
+                className="px-2.5 py-0.5 rounded-full text-xs font-mono font-bold bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/70 dark:hover:bg-indigo-900/80 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 inline-flex items-center gap-1.5 transition cursor-pointer underline decoration-indigo-400/60 underline-offset-2"
+              >
+                <span>{t('marketTotalFunds', { n: total.toLocaleString() })}</span>
+                <Info className="w-3 h-3 opacity-80" />
+              </button>
             </div>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
               {t('fundExplorerSubtitle')} •{' '}
@@ -897,6 +925,125 @@ export const FundExplorerPage: React.FC<Props> = ({ onBack, onBuyFund }) => {
         onClose={() => setDetailTarget(null)}
         onBuyFund={onBuyFund}
       />
+
+      {/* Market Sync & NAV Coverage Modal */}
+      {coverageOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/65 backdrop-blur-sm animate-fade-in"
+          onClick={() => setCoverageOpen(false)}
+        >
+          <div
+            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl w-full max-w-2xl p-5 sm:p-6 shadow-2xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-3">
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-800">
+                  <Database className="w-4 h-4" />
+                </div>
+                <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                  {t('syncCoverageTitle')}
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCoverageOpen(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                aria-label={t('syncCoverageClose')}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {coverageLoading && (
+              <div className="py-10 text-center text-xs text-slate-500 flex items-center justify-center gap-2">
+                <RefreshCw className="w-4 h-4 animate-spin text-indigo-500" />
+                <span>{t('syncCoverageLoading')}</span>
+              </div>
+            )}
+
+            {!coverageLoading && coverageReport && (
+              <div className="space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3.5">
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {t('syncCoverageSyncedFunds')}
+                    </div>
+                    <div className="text-lg font-bold font-mono text-slate-900 dark:text-white mt-0.5">
+                      {coverageReport.funds_with_nav.toLocaleString()} / {coverageReport.total_master_funds.toLocaleString()}
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                      {t('syncCoverageShareClasses')}: <span className="font-mono font-semibold">{coverageReport.total_share_classes.toLocaleString()}</span>
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl border border-indigo-200 dark:border-indigo-800/60 bg-indigo-50/50 dark:bg-indigo-950/20 p-3.5">
+                    <div className="text-[11px] text-indigo-700 dark:text-indigo-400 flex items-center gap-1">
+                      <Calendar className="w-3.5 h-3.5" />
+                      <span>{t('syncCoverageDateRange')}</span>
+                    </div>
+                    <div className="text-base font-bold font-mono text-indigo-900 dark:text-indigo-200 mt-1">
+                      {coverageReport.min_nav_date || '—'} → {coverageReport.max_nav_date || '—'}
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                      {t('syncCoverageNavRecords')}: <span className="font-mono font-semibold">{coverageReport.total_nav_records.toLocaleString()}</span>
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl border border-emerald-200 dark:border-emerald-800/60 bg-emerald-50/50 dark:bg-emerald-950/20 p-3.5">
+                    <div className="text-[11px] text-emerald-700 dark:text-emerald-400">
+                      {t('syncCoverageBackfillStatus')}
+                    </div>
+                    <div className="text-base font-bold font-mono text-emerald-800 dark:text-emerald-300 mt-0.5">
+                      {coverageReport.backfill_completed_funds.toLocaleString()} / {coverageReport.backfill_total_funds.toLocaleString()}
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 font-mono">
+                      Pending: {coverageReport.backfill_pending_funds.toLocaleString()} • Failed: {coverageReport.backfill_failed_funds.toLocaleString()}
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3.5">
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {t('lastMarketSyncLabel', { date: coverageReport.last_market_sync || '—' })}
+                    </div>
+                    <div className="text-sm font-mono font-semibold text-slate-800 dark:text-slate-200 mt-1">
+                      {coverageReport.last_market_sync || t('neverSynced')}
+                    </div>
+                  </div>
+                </div>
+
+                {coverageReport.top_amcs.length > 0 && (
+                  <div>
+                    <div className="text-xs font-bold text-slate-700 dark:text-slate-300 mb-2">
+                      {t('syncCoverageTopAmcs')}
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {coverageReport.top_amcs.map((amc) => (
+                        <span
+                          key={amc.amc_short}
+                          className="px-2.5 py-1 rounded-lg text-[11px] font-mono bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700"
+                        >
+                          {amc.amc_short}: <strong>{amc.fund_count.toLocaleString()}</strong>
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="flex justify-end pt-2 border-t border-slate-200 dark:border-slate-800">
+              <button
+                type="button"
+                onClick={() => setCoverageOpen(false)}
+                className="px-4 py-2 rounded-xl text-xs font-semibold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 cursor-pointer"
+              >
+                {t('syncCoverageClose')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

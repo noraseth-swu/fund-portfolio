@@ -963,3 +963,29 @@ export async function getMarketBackfillStatus(): Promise<MarketBackfillStatus> {
   if (!res.ok) throw new Error('Failed to fetch market backfill status');
   return res.json();
 }
+
+export interface MarketCoverageAmcStat {
+  amc_short: string;
+  fund_count: number;
+}
+
+export interface MarketSyncCoverageReport {
+  total_master_funds: number;
+  total_share_classes: number;
+  funds_with_nav: number;
+  total_nav_records: number;
+  min_nav_date?: string | null;
+  max_nav_date?: string | null;
+  last_market_sync?: string | null;
+  backfill_total_funds: number;
+  backfill_completed_funds: number;
+  backfill_pending_funds: number;
+  backfill_failed_funds: number;
+  top_amcs: MarketCoverageAmcStat[];
+}
+
+export async function getMarketSyncCoverage(): Promise<MarketSyncCoverageReport> {
+  const res = await authFetch(`${API_BASE}/market/coverage`);
+  if (!res.ok) throw new Error('Failed to fetch market coverage report');
+  return res.json();
+}
