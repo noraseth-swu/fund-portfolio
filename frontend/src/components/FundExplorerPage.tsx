@@ -81,7 +81,7 @@ export const FundExplorerPage: React.FC<Props> = ({ onBack, onBuyFund }) => {
   const [items, setItems] = useState<MarketFundItem[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
-  const pageSize = 25;
+  const [pageSize, setPageSize] = useState<number>(50);
   const [facets, setFacets] = useState<MarketFundsFacets>({
     categories: [],
     themes: [],
@@ -146,8 +146,8 @@ export const FundExplorerPage: React.FC<Props> = ({ onBack, onBuyFund }) => {
         held_only: heldOnly || undefined,
         sort_by: sortBy,
         sort_dir: sortDir,
-        page,
-        page_size: pageSize,
+        page: pageSize === 0 ? 1 : page,
+        page_size: pageSize === 0 ? 20000 : pageSize,
       });
       setItems(res.items || []);
       setTotal(res.total || 0);
@@ -285,7 +285,6 @@ export const FundExplorerPage: React.FC<Props> = ({ onBack, onBuyFund }) => {
       fxHedge
   );
 
-  const totalPages = Math.max(1, Math.ceil(total / pageSize));
   const fxOptions =
     facets.fx_hedges && facets.fx_hedges.length > 0 ? facets.fx_hedges : ['Hedged', 'Unhedged'];
 
@@ -884,37 +883,60 @@ export const FundExplorerPage: React.FC<Props> = ({ onBack, onBuyFund }) => {
         </div>
 
         {/* Pagination */}
-        {total > 0 && (
-          <div className="px-4 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex items-center justify-between text-xs text-slate-600 dark:text-slate-400">
-            <span>
-              {t('marketPageInfo', {
-                page,
-                totalPages,
-                total: total.toLocaleString(),
-              })}
-            </span>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                disabled={page <= 1}
-                onClick={() => setPage((p) => Math.max(1, p - 1))}
-                className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 font-semibold inline-flex items-center gap-1 disabled:opacity-40 cursor-pointer"
-              >
-                <ChevronLeft className="w-3.5 h-3.5" />
-                <span>{t('prevPageBtn')}</span>
-              </button>
-              <button
-                type="button"
-                disabled={page >= totalPages}
-                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 font-semibold inline-flex items-center gap-1 disabled:opacity-40 cursor-pointer"
-              >
-                <span>{t('nextPageBtn')}</span>
-                <ChevronRight className="w-3.5 h-3.5" />
-              </button>
+        {total > 0 && (() => {
+          const effectiveTotalPages = pageSize === 0 ? 1 : Math.max(1, Math.ceil(total / pageSize));
+          return (
+            <div className="px-4 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600 dark:text-slate-400">
+              <div className="flex flex-wrap items-center gap-3">
+                <span>
+                  {t('marketPageInfo', {
+                    page: pageSize === 0 ? 1 : page,
+                    totalPages: effectiveTotalPages,
+                    total: total.toLocaleString(),
+                  })}
+                </span>
+                <label className="inline-flex items-center gap-1.5">
+                  <span>{t('rowsPerPageLabel')}:</span>
+                  <select
+                    value={pageSize}
+                    onChange={(e) => {
+                      setPageSize(Number(e.target.value));
+                      setPage(1);
+                    }}
+                    aria-label={t('rowsPerPageLabel')}
+                    className="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-200 font-mono text-xs cursor-pointer"
+                  >
+                    <option value={25}>25</option>
+                    <option value={50}>50</option>
+                    <option value={100}>100</option>
+                    <option value={200}>200</option>
+                    <option value={0}>{t('rowsPerPageAll')}</option>
+                  </select>
+                </label>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={page <= 1 || pageSize === 0}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 font-semibold inline-flex items-center gap-1 disabled:opacity-40 cursor-pointer"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                  <span>{t('prevPageBtn')}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={page >= effectiveTotalPages || pageSize === 0}
+                  onClick={() => setPage((p) => Math.min(effectiveTotalPages, p + 1))}
+                  className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 font-semibold inline-flex items-center gap-1 disabled:opacity-40 cursor-pointer"
+                >
+                  <span>{t('nextPageBtn')}</span>
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
             </div>
-          </div>
-        )}
+          );
+        })()}
       </div>
 
       {/* Fund Detail Modal */}

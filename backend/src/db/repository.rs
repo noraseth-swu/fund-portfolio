@@ -2823,9 +2823,13 @@ impl Repository {
         let total_i64: i64 = count_qb.build_query_scalar().fetch_one(pool).await?;
         let total = total_i64.max(0) as usize;
 
-        // 5. Paginated items
+        // 5. Paginated items (0 หรือ >= 10000 หมายถึงแสดงทั้งหมด)
         let page = params.page.unwrap_or(1).max(1);
-        let page_size = params.page_size.unwrap_or(50).clamp(1, 100);
+        let page_size = match params.page_size {
+            Some(0) => total.max(1),
+            Some(n) => n.clamp(1, 20_000),
+            None => 50,
+        };
         let offset = (page - 1) * page_size;
 
         let sort_col = match params.sort_by.as_deref().map(str::trim) {
