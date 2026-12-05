@@ -463,6 +463,59 @@ async fn create_tables(pool: &DbPool) -> Result<(), Box<dyn std::error::Error + 
             updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
         );
         CREATE INDEX IF NOT EXISTS idx_nav_backfill_priority_status ON nav_backfill_progress(priority, status);
+
+        -- 16. ตารางเก็บประวัติสลิปเงินเดือนรายเดือน (General Company-Agnostic Monthly Payroll Ledger)
+        CREATE TABLE IF NOT EXISTS payroll_records (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL,
+            tax_year INTEGER NOT NULL,
+            pay_month TEXT NOT NULL,
+            employer_name TEXT,
+            gross_salary REAL NOT NULL DEFAULT 0,
+            bonus REAL NOT NULL DEFAULT 0,
+            other_income REAL NOT NULL DEFAULT 0,
+            tax_withheld REAL NOT NULL DEFAULT 0,
+            social_security REAL NOT NULL DEFAULT 0,
+            pvd_employee REAL NOT NULL DEFAULT 0,
+            pvd_employer REAL NOT NULL DEFAULT 0,
+            other_deductions REAL NOT NULL DEFAULT 0,
+            net_pay REAL NOT NULL DEFAULT 0,
+            line_items_json TEXT,
+            source_type TEXT NOT NULL DEFAULT 'MANUAL',
+            note TEXT,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(user_id, pay_month)
+        );
+        CREATE INDEX IF NOT EXISTS idx_payroll_records_user_year ON payroll_records(user_id, tax_year, pay_month);
+
+        -- 17. ตารางเก็บค่าลดหย่อนส่วนตัวและข้อมูลประกอบ ภ.ง.ด.90/91 รายปีภาษี
+        CREATE TABLE IF NOT EXISTS tax_profiles (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL,
+            tax_year INTEGER NOT NULL,
+            income_40_2 REAL NOT NULL DEFAULT 0,
+            tax_withheld_40_2 REAL NOT NULL DEFAULT 0,
+            personal_allowance REAL NOT NULL DEFAULT 60000,
+            spouse_allowance REAL NOT NULL DEFAULT 0,
+            child_allowance REAL NOT NULL DEFAULT 0,
+            parent_allowance REAL NOT NULL DEFAULT 0,
+            disabled_allowance REAL NOT NULL DEFAULT 0,
+            parent_health_insurance REAL NOT NULL DEFAULT 0,
+            life_insurance REAL NOT NULL DEFAULT 0,
+            health_insurance REAL NOT NULL DEFAULT 0,
+            pension_insurance REAL NOT NULL DEFAULT 0,
+            home_loan_interest REAL NOT NULL DEFAULT 0,
+            political_party_donation REAL NOT NULL DEFAULT 0,
+            easy_e_receipt REAL NOT NULL DEFAULT 0,
+            domestic_travel_allowance REAL NOT NULL DEFAULT 0,
+            donation_general REAL NOT NULL DEFAULT 0,
+            donation_education_2x REAL NOT NULL DEFAULT 0,
+            other_deduction REAL NOT NULL DEFAULT 0,
+            annualize_projection INTEGER NOT NULL DEFAULT 0,
+            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(user_id, tax_year)
+        );
         "#,
     )
     .execute(pool)

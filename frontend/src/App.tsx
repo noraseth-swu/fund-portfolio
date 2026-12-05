@@ -27,6 +27,7 @@ import {
   Calendar,
   CheckSquare,
   Compass,
+  Receipt,
 } from 'lucide-react';
 import { getPortfolio, triggerNavSync, setTokenGetter, getEmailSyncStatus, getPendingTransactions, type PortfolioSummary, type EmailSyncProgress } from './lib/api';
 import { MetricCard } from './components/MetricCard';
@@ -58,6 +59,9 @@ const TransactionReviewModal = lazy(() =>
 );
 const FundExplorerPage = lazy(() =>
   import('./components/FundExplorerPage').then((m) => ({ default: m.FundExplorerPage }))
+);
+const PayrollTaxPage = lazy(() =>
+  import('./components/PayrollTaxPage').then((m) => ({ default: m.PayrollTaxPage }))
 );
 
 const DashboardSkeleton: React.FC = () => (
@@ -91,7 +95,7 @@ export const App: React.FC = () => {
   const [selectedPlatform, setSelectedPlatform] = useState<string>('ALL');
 
   // Navigation View
-  const [activeView, setActiveView] = useState<'DASHBOARD' | 'HISTORY' | 'EXPLORER'>('DASHBOARD');
+  const [activeView, setActiveView] = useState<'DASHBOARD' | 'HISTORY' | 'EXPLORER' | 'PAYROLL'>('DASHBOARD');
   const [historyFundFilter, setHistoryFundFilter] = useState<string | null>(null);
   const [prefillFund, setPrefillFund] = useState<{ proj_id: string; fund_abbr: string; unit_price?: string } | null>(null);
 
@@ -340,6 +344,17 @@ export const App: React.FC = () => {
                 <Compass className="w-3.5 h-3.5" />
                 <span>{t('navFundExplorer')}</span>
               </button>
+              <button
+                onClick={() => setActiveView('PAYROLL')}
+                className={`px-3 py-1.5 rounded-lg font-medium transition cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
+                  activeView === 'PAYROLL'
+                    ? 'bg-white dark:bg-slate-800 text-indigo-600 dark:text-white shadow-xs font-semibold'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                <Receipt className="w-3.5 h-3.5" />
+                <span>{t('navPayrollTax')}</span>
+              </button>
             </nav>
           </div>
 
@@ -478,6 +493,13 @@ export const App: React.FC = () => {
       <main className="flex-1 max-w-[1720px] 2xl:max-w-[1840px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
         {loading ? (
           <DashboardSkeleton />
+        ) : activeView === 'PAYROLL' ? (
+          <Suspense fallback={<DashboardSkeleton />}>
+            <PayrollTaxPage
+              isPrivacyMode={isPrivacyMode}
+              onBack={() => setActiveView('DASHBOARD')}
+            />
+          </Suspense>
         ) : activeView === 'EXPLORER' ? (
           <Suspense fallback={<DashboardSkeleton />}>
             <FundExplorerPage

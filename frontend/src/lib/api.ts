@@ -989,3 +989,216 @@ export async function getMarketSyncCoverage(): Promise<MarketSyncCoverageReport>
   if (!res.ok) throw new Error('Failed to fetch market coverage report');
   return res.json();
 }
+
+export interface PayrollLineItem {
+  label: string;
+  category: string;
+  amount: number;
+}
+
+export interface PayrollRecord {
+  id: string;
+  user_id: string;
+  tax_year: number;
+  pay_month: string;
+  employer_name?: string | null;
+  gross_salary: number;
+  bonus: number;
+  other_income: number;
+  tax_withheld: number;
+  social_security: number;
+  pvd_employee: number;
+  pvd_employer: number;
+  other_deductions: number;
+  net_pay: number;
+  line_items_json?: string | null;
+  source_type: string;
+  note?: string | null;
+  updated_at?: string | null;
+}
+
+export interface ParsedPayrollDraft {
+  pay_month: string;
+  employer_name?: string | null;
+  gross_salary: number;
+  bonus: number;
+  other_income: number;
+  tax_withheld: number;
+  social_security: number;
+  pvd_employee: number;
+  pvd_employer: number;
+  other_deductions: number;
+  net_pay: number;
+  line_items?: PayrollLineItem[];
+}
+
+export interface TaxProfile {
+  user_id: string;
+  tax_year: number;
+  income_40_2: number;
+  tax_withheld_40_2: number;
+  personal_allowance: number;
+  spouse_allowance: number;
+  child_allowance: number;
+  parent_allowance: number;
+  disabled_allowance: number;
+  parent_health_insurance: number;
+  life_insurance: number;
+  health_insurance: number;
+  pension_insurance: number;
+  home_loan_interest: number;
+  political_party_donation: number;
+  easy_e_receipt: number;
+  domestic_travel_allowance: number;
+  donation_general: number;
+  donation_education_2x: number;
+  other_deduction: number;
+  annualize_projection: boolean;
+}
+
+export interface TaxBracketStep {
+  min_income: number;
+  max_income?: number | null;
+  rate_percent: number;
+  taxable_in_bracket: number;
+  tax_in_bracket: number;
+}
+
+export interface TaxCalculationResult {
+  income_40_1_gross: number;
+  pvd_exempt_over_10k: number;
+  income_40_2: number;
+  assessable_income_after_pvd: number;
+  standard_expense_deduction: number;
+  income_after_expense: number;
+  pvd_allowance_up_to_10k: number;
+  personal_and_other_allowances: number;
+  portfolio_tax_fund_deduction: number;
+  total_allowances: number;
+  donation_deduction: number;
+  net_taxable_income: number;
+  marginal_rate_percent: number;
+  calculated_tax: number;
+  min_tax_40_2: number;
+  tax_payable: number;
+  total_tax_withheld: number;
+  net_tax_due_or_refund: number;
+  brackets: TaxBracketStep[];
+}
+
+export interface TaxQuotaSummary {
+  rmf_max_quota: number;
+  rmf_used: number;
+  rmf_remaining: number;
+  thai_esg_max_quota: number;
+  thai_esg_used: number;
+  thai_esg_remaining: number;
+  retirement_bucket_cap: number;
+  retirement_bucket_used: number;
+  retirement_bucket_remaining: number;
+}
+
+export interface PayrollYtdTotals {
+  gross_salary: number;
+  bonus: number;
+  other_income: number;
+  total_income_40_1: number;
+  tax_withheld: number;
+  social_security: number;
+  pvd_employee: number;
+  pvd_employer: number;
+  other_deductions: number;
+  net_pay: number;
+}
+
+export interface TaxSummaryResponse {
+  tax_year: number;
+  months_recorded: number;
+  is_projected: boolean;
+  payroll_totals: PayrollYtdTotals;
+  profile: TaxProfile;
+  portfolio_purchases: { rmf_amount: number; thai_esg_amount: number; ssf_amount: number };
+  income_tax_baseline: TaxCalculationResult;
+  with_portfolio: TaxCalculationResult;
+  quotas: TaxQuotaSummary;
+}
+
+export async function parsePayrollSlip(payload: {
+  text?: string;
+  pdf_base64?: string;
+  image_base64?: string;
+  mime_type?: string;
+}): Promise<{ success: boolean; draft: ParsedPayrollDraft; usage?: TokenUsage }> {
+  const res = await authFetch(`${API_BASE}/payroll/parse`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const err = await res.text();
+    throw new Error(err || 'Failed to parse payroll slip');
+  }
+  return res.json();
+}
+
+export async function getPayrollRecords(year: number): Promise<{
+  tax_year: number;
+  records: PayrollRecord[];
+  totals: PayrollYtdTotals;
+}> {
+  const res = await authFetch(`${API_BASE}/payroll/records?year=${year}`);
+  if (!res.ok) throw new Error('Failed to fetch payroll records');
+  return res.json();
+}
+
+export async function upsertPayrollRecord(payload: {
+  pay_month: string;
+  employer_name?: string | null;
+  gross_salary: number;
+  bonus: number;
+  other_income: number;
+  tax_withheld: number;
+  social_security: number;
+  pvd_employee: number;
+  pvd_employer: number;
+  other_deductions: number;
+  net_pay: number;
+  line_items?: PayrollLineItem[];
+  source_type?: string;
+  note?: string | null;
+}): Promise<{ success: boolean; pay_month: string }> {
+  const res = await authFetch(`${API_BASE}/payroll/records`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new Error('Failed to save payroll record');
+  return res.json();
+}
+
+export async function deletePayrollRecord(id: string): Promise<{ success: boolean }> {
+  const res = await authFetch(`${API_BASE}/payroll/records/${id}`, {
+    method: 'DELETE',
+  });
+  if (!res.ok) throw new Error('Failed to delete payroll record');
+  return res.json();
+}
+
+export async function getTaxSummary(year: number): Promise<TaxSummaryResponse> {
+  const res = await authFetch(`${API_BASE}/tax/summary?year=${year}`);
+  if (!res.ok) throw new Error('Failed to load tax summary');
+  return res.json();
+}
+
+export async function updateTaxProfile(
+  year: number,
+  profile: Omit<TaxProfile, 'user_id' | 'tax_year'>
+): Promise<{ success: boolean; tax_year: number }> {
+  const res = await authFetch(`${API_BASE}/tax/profile/${year}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(profile),
+  });
+  if (!res.ok) throw new Error('Failed to update tax profile');
+  return res.json();
+}

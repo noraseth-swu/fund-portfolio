@@ -1,11 +1,12 @@
 pub mod auth;
 pub mod handlers;
+pub mod payroll_tax;
 pub mod statement_reconcile;
 
 use crate::db::DbPool;
 use axum::{
     Router,
-    routing::{delete, get, patch, post},
+    routing::{delete, get, patch, post, put},
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -115,6 +116,21 @@ pub fn create_router(state: Arc<AppState>) -> Router {
         .route(
             "/api/market/backfill/status",
             get(handlers::get_market_backfill_status),
+        )
+        // Payroll Slip Scanner & Thai PIT Tax Planner
+        .route("/api/payroll/parse", post(payroll_tax::parse_payroll_slip))
+        .route(
+            "/api/payroll/records",
+            get(payroll_tax::get_payroll_records).post(payroll_tax::upsert_payroll_record),
+        )
+        .route(
+            "/api/payroll/records/{id}",
+            delete(payroll_tax::delete_payroll_record),
+        )
+        .route("/api/tax/summary", get(payroll_tax::get_tax_summary))
+        .route(
+            "/api/tax/profile/{year}",
+            put(payroll_tax::update_tax_profile),
         )
         // User Settings & Profile
         .route(
