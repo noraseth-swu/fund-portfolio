@@ -488,8 +488,15 @@ export const FundDetailModal: React.FC<Props> = ({
                         viewBox={`0 0 ${chartSeries.width} ${chartSeries.height}`}
                         className="w-full h-56 overflow-visible select-none"
                         onMouseMove={(e) => {
-                          const rect = e.currentTarget.getBoundingClientRect();
-                          const relX = ((e.clientX - rect.left) / rect.width) * chartSeries.width;
+                          const svg = e.currentTarget;
+                          const ctm = typeof svg.getScreenCTM === 'function' ? svg.getScreenCTM() : null;
+                          let relX: number;
+                          if (ctm && ctm.a !== 0) {
+                            relX = (e.clientX - ctm.e) / ctm.a;
+                          } else {
+                            const rect = svg.getBoundingClientRect();
+                            relX = rect.width > 0 ? ((e.clientX - rect.left) / rect.width) * chartSeries.width : 0;
+                          }
                           let nearestIdx = 0;
                           let bestDist = Infinity;
                           chartSeries.coords.forEach((c, idx) => {
