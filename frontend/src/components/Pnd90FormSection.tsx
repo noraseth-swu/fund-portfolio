@@ -1,7 +1,8 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import { FileSpreadsheet, Save } from 'lucide-react';
 import type { TaxProfile, TaxSummaryResponse } from '../lib/api';
 import { useI18n } from '../lib/i18n';
+import { computeLiveThaiPit } from '../lib/thaiPit';
 import { CommaNumberInput } from './CommaNumberInput';
 
 interface Pnd90FormSectionProps {
@@ -22,8 +23,17 @@ export const Pnd90FormSection: React.FC<Pnd90FormSectionProps> = ({
   fmtMoney,
 }) => {
   const { t } = useI18n();
-  const calc = summary.with_portfolio;
   const rules = summary.rules;
+  const calc = useMemo(
+    () =>
+      computeLiveThaiPit(
+        summary.payroll_totals,
+        profileDraft,
+        summary.portfolio_purchases,
+        summary.rules
+      ),
+    [summary.payroll_totals, profileDraft, summary.portfolio_purchases, summary.rules]
+  );
 
   const updateField = (field: keyof TaxProfile, val: number) => {
     onProfileChange({ ...profileDraft, [field]: val });
@@ -72,11 +82,6 @@ export const Pnd90FormSection: React.FC<Pnd90FormSectionProps> = ({
                 label={`3. ${t('payrollIncome402')}`}
                 value={profileDraft.income_40_2}
                 onChange={(v) => updateField('income_40_2', v)}
-              />
-              <InputLineRow
-                label={`   ↳ ${t('payrollTaxWithheld402')}`}
-                value={profileDraft.tax_withheld_40_2}
-                onChange={(v) => updateField('tax_withheld_40_2', v)}
               />
               <SummaryLineRow label={t('pnd90Line4Net4012')} value={fmtMoney(net40_1_and_2)} />
               <AutoLineRow
@@ -163,7 +168,7 @@ export const Pnd90FormSection: React.FC<Pnd90FormSectionProps> = ({
               />
               <AutoLineRow
                 label={`10. ${t('payrollPortfolioBoughtRmf')}`}
-                value={fmtMoney(summary.quotas.rmf_used)}
+                value={fmtMoney(calc.rmf_used)}
                 autoLabel={t('pnd90AutoBadge')}
               />
               <InputLineRow
@@ -285,6 +290,16 @@ export const Pnd90FormSection: React.FC<Pnd90FormSectionProps> = ({
               <SummaryLineRow label={t('pnd90Calc11_9')} value={fmtMoney(calc.min_tax_40_2)} />
             )}
             <SummaryLineRow label={`11.10 ${t('payrollTaxPayable')}`} value={fmtMoney(calc.tax_payable)} highlight />
+            <AutoLineRow
+              label={t('pnd90WithheldFromPayslips')}
+              value={fmtMoney(summary.payroll_totals.tax_withheld)}
+              autoLabel={t('pnd90AutoBadge')}
+            />
+            <InputLineRow
+              label={t('pnd90WithheldOtherSources')}
+              value={profileDraft.tax_withheld_40_2}
+              onChange={(v) => updateField('tax_withheld_40_2', v)}
+            />
             <SummaryLineRow
               label={t('pnd90Calc11_15', { label: t('payrollWithheldTotal') })}
               value={`-${fmtMoney(calc.total_tax_withheld)}`}

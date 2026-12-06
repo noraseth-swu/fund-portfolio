@@ -3,6 +3,7 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { I18nProvider } from '../lib/i18n';
 import { ToastProvider } from '../lib/toast';
 import { PayrollTaxPage, computeProgressiveThaiTax } from '../components/PayrollTaxPage';
+import { computeLiveThaiPit } from '../lib/thaiPit';
 import * as api from '../lib/api';
 
 vi.mock('../lib/api', async (importOriginal) => {
@@ -150,6 +151,53 @@ describe('PayrollTaxPage & Thai PIT Engine', () => {
     expect(computeProgressiveThaiTax(150000)).toEqual({ tax: 0, marginalRate: 0 });
     expect(computeProgressiveThaiTax(436166.06).tax).toBeCloseTo(21116.61, 2);
     expect(computeProgressiveThaiTax(436166.06).marginalRate).toBe(10);
+
+    const live = computeLiveThaiPit(
+      {
+        gross_salary: 875438,
+        bonus: 0,
+        other_income: 0,
+        total_income_40_1: 875438,
+        tax_withheld: 51563,
+        social_security: 9000,
+        pvd_employee: 46020,
+        pvd_employer: 0,
+        other_deductions: 0,
+        net_pay: 0,
+      },
+      {
+        user_id: 'u1',
+        tax_year: 2025,
+        income_40_2: 60000,
+        tax_withheld_40_2: 1800,
+        personal_allowance: 60000,
+        spouse_allowance: 0,
+        child_allowance: 0,
+        parent_allowance: 60000,
+        disabled_allowance: 60000,
+        parent_health_insurance: 0,
+        life_insurance: 38496,
+        health_insurance: 25000,
+        pension_insurance: 0,
+        home_loan_interest: 78499.28,
+        political_party_donation: 0,
+        easy_e_receipt: 20857.66,
+        domestic_travel_allowance: 1399,
+        donation_general: 0,
+        donation_education_2x: 0,
+        other_deduction: 0,
+        nsf_contribution: 0,
+        pregnancy_childbirth: 0,
+        social_enterprise: 0,
+        thai_esgx: 0,
+        home_construction: 0,
+        art_purchase: 0,
+        annualize_projection: false,
+      },
+      { rmf_amount: 0, thai_esg_amount: 0, ssf_amount: 0 }
+    );
+    expect(live.tax_payable).toBeCloseTo(21116.61, 2);
+    expect(live.net_tax_due_or_refund).toBeCloseTo(-32246.39, 2);
   });
 
   it('renders monthly ledger, tax summary, portfolio optimizer, and supports privacy masking', async () => {
