@@ -5,11 +5,21 @@ import { ToastProvider } from '../lib/toast';
 import { PayrollTaxPage, computeProgressiveThaiTax } from '../components/PayrollTaxPage';
 import { computeLiveThaiPit } from '../lib/thaiPit';
 import * as api from '../lib/api';
+import * as pdfParser from '../lib/pdfParser';
+
+vi.mock('../lib/pdfParser', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../lib/pdfParser')>();
+  return {
+    ...actual,
+    extractTextFromPdf: vi.fn(),
+  };
+});
 
 vi.mock('../lib/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../lib/api')>();
   return {
     ...actual,
+    parsePayrollSlip: vi.fn(),
     getPayrollRecords: vi.fn().mockResolvedValue({
       tax_year: 2026,
       records: [
@@ -233,5 +243,91 @@ describe('PayrollTaxPage & Thai PIT Engine', () => {
     );
     expect(screen.queryByText('70,000.00')).not.toBeInTheDocument();
     expect(screen.getAllByText('••••••').length).toBeGreaterThan(3);
+  });
+
+  it('preserves remaining files in queue when a PDF requires password and reuses unlocked password', async () => {
+    const extractSpy = vi.mocked(pdfParser.extractTextFromPdf).mockImplementation(async (buf, pwd) => {
+      const marker = new TextDecoder().decode(new Uint8Array(buf));
+      if (marker.includes('locked')) {
+        if (pwd === 'secret123') {
+          return { text: `Salary Slip ${marker} Net Pay 50000 Gross 60000 Tax 2000`, pageCount: 1, needsPassword: false };
+        }
+        return { text: '', pageCount: 0, needsPassword: true };
+      }
+      return { text: `Salary Slip ${marker} Net Pay 50000 Gross 60000 Tax 2000`, pageCount: 1, needsPassword: false };
+    });
+
+    const parseSpy = vi.mocked(api.parsePayrollSlip).mockImplementation(async (payload) => {
+      const month = payload.text?.includes('slip-1')
+        ? '2026-01'
+        : payload.text?.includes('slip-2')
+          ? '2026-02'
+          : '2026-03';
+      return {
+        success: true,
+        draft: {
+          tax_year: 2026,
+          pay_month: month,
+          employer_name: 'Acme Tech Co., Ltd.',
+          gross_salary: 60000,
+          bonus: 0,
+          other_income: 0,
+          tax_withheld: 2000,
+          social_security: 750,
+          pvd_employee: 3000,
+          pvd_employer: 3000,
+          other_deductions: 0,
+          net_pay: 54250,
+          confidence: 0.99,
+        },
+      };
+    });
+
+    const { container } = render(
+      <ToastProvider>
+        <I18nProvider>
+          <PayrollTaxPage isPrivacyMode={false} />
+        </I18nProvider>
+      </ToastProvider>
+    );
+
+    await screen.findByText('Acme Tech Co., Ltd.');
+
+    const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
+    const makePdf = (name: string, content: string) => {
+      const f = new File([content], name, { type: 'application/pdf' });
+      Object.defineProperty(f, 'arrayBuffer', {
+        value: async () => new TextEncoder().encode(content).buffer,
+      });
+      return f;
+    };
+
+    const files = [
+      makePdf('slip-1.pdf', 'open slip-1'),
+      makePdf('slip-2.pdf', 'locked slip-2'),
+      makePdf('slip-3.pdf', 'locked slip-3'),
+    ];
+
+    Object.defineProperty(fileInput, 'files', { value: files, configurable: true });
+    fireEvent.change(fileInput);
+
+    await waitFor(() => {
+      expect(extractSpy).toHaveBeenCalledTimes(2);
+    });
+    // Should pause on slip-2.pdf and show password prompt with remaining count = 1
+    expect(await screen.findByText('slip-2.pdf')).toBeInTheDocument();
+
+    const pwdInput = screen.getByPlaceholderText(/Enter password|กรอกรหัสผ่าน/i);
+    fireEvent.change(pwdInput, { target: { value: 'secret123' } });
+    fireEvent.submit(pwdInput.closest('form')!);
+
+    // All 3 slips (slip-1, slip-2, slip-3) should be parsed into pending drafts
+    await waitFor(() => {
+      expect(parseSpy).toHaveBeenCalledTimes(3);
+    });
+    expect(screen.queryByText('slip-2.pdf')).not.toBeInTheDocument();
+
+    extractSpy.mockRestore();
+    parseSpy.mockRestore();
   });
 });

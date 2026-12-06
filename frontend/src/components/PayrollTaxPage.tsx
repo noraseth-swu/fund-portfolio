@@ -34,6 +34,13 @@ import { PasswordPromptCard } from './import/PasswordPromptCard';
 import { CommaNumberInput } from './CommaNumberInput';
 import { Pnd90FormSection } from './Pnd90FormSection';
 
+interface QueuedSlipFile {
+  name: string;
+  buffer: ArrayBuffer;
+  isPdf: boolean;
+  mimeType: string;
+}
+
 interface Props {
   isPrivacyMode?: boolean;
   onBack?: () => void;
@@ -92,9 +99,10 @@ export const PayrollTaxPage: React.FC<Props> = ({ isPrivacyMode = false, onBack 
   const [parsing, setParsing] = useState(false);
   const [pendingDrafts, setPendingDrafts] = useState<Array<{ draft: ParsedPayrollDraft; sourceType: string }>>([]);
   const [manualDraft, setManualDraft] = useState<ParsedPayrollDraft | null>(null);
-  const [pendingPdfBuffer, setPendingPdfBuffer] = useState<ArrayBuffer | null>(null);
+  const [pendingFileQueue, setPendingFileQueue] = useState<QueuedSlipFile[]>([]);
   const [pdfPassword, setPdfPassword] = useState('');
   const [isPasswordRequired, setIsPasswordRequired] = useState(false);
+  const knownPasswordsRef = useRef<string[]>([]);
 
   // Allowances editor toggle
   const [showAllowancesEditor, setShowAllowancesEditor] = useState(false);
@@ -142,24 +150,86 @@ export const PayrollTaxPage: React.FC<Props> = ({ isPrivacyMode = false, onBack 
     loadAll();
   }, [loadAll]);
 
-  const processSinglePdf = async (buffer: ArrayBuffer, password?: string) => {
-    const parsed = await extractTextFromPdf(buffer, password);
-    if (parsed.needsPassword) {
-      setPendingPdfBuffer(buffer.slice(0));
-      setIsPasswordRequired(true);
-      return false;
+  const tryExtractPdfWithKnownPasswords = async (
+    buffer: ArrayBuffer,
+    explicitPassword?: string
+  ): Promise<{ needsPassword: boolean; wrongExplicitPassword?: boolean; text: string }> => {
+    if (explicitPassword) {
+      const parsed = await extractTextFromPdf(buffer, explicitPassword);
+      if (parsed.needsPassword) {
+        return { needsPassword: true, wrongExplicitPassword: true, text: '' };
+      }
+      knownPasswordsRef.current = [
+        explicitPassword,
+        ...knownPasswordsRef.current.filter((p) => p !== explicitPassword),
+      ];
+      return { needsPassword: false, text: parsed.text };
     }
+
+    const initial = await extractTextFromPdf(buffer);
+    if (!initial.needsPassword) {
+      return { needsPassword: false, text: initial.text };
+    }
+
+    for (const pwd of knownPasswordsRef.current) {
+      const attempt = await extractTextFromPdf(buffer, pwd);
+      if (!attempt.needsPassword) {
+        return { needsPassword: false, text: attempt.text };
+      }
+    }
+
+    return { needsPassword: true, text: '' };
+  };
+
+  const processFileQueue = async (queue: QueuedSlipFile[], explicitPassword?: string) => {
+    let remaining = [...queue];
+    let passwordForHead = explicitPassword;
+
+    while (remaining.length > 0) {
+      const current = remaining[0];
+      if (current.isPdf) {
+        const extracted = await tryExtractPdfWithKnownPasswords(current.buffer, passwordForHead);
+        if (extracted.needsPassword) {
+          if (extracted.wrongExplicitPassword) {
+            toast.error(t('pdfPasswordWrong'));
+          }
+          setPendingFileQueue(remaining);
+          setIsPasswordRequired(true);
+          return;
+        }
+        passwordForHead = undefined;
+        setIsPasswordRequired(false);
+        setPdfPassword('');
+
+        try {
+          const res =
+            extracted.text && extracted.text.length > 50
+              ? await parsePayrollSlip({ text: extracted.text })
+              : await parsePayrollSlip({ pdf_base64: arrayBufferToBase64(current.buffer.slice(0)) });
+          setPendingDrafts((prev) => [...prev, { draft: res.draft, sourceType: 'PDF' }]);
+        } catch (err: any) {
+          Sentry.captureException(err);
+          toast.error(`${current.name}: ${err.message || 'Failed to parse payroll slip'}`);
+        }
+      } else {
+        passwordForHead = undefined;
+        try {
+          const b64 = arrayBufferToBase64(current.buffer);
+          const res = await parsePayrollSlip({ image_base64: b64, mime_type: current.mimeType });
+          setPendingDrafts((prev) => [...prev, { draft: res.draft, sourceType: 'IMAGE' }]);
+        } catch (err: any) {
+          Sentry.captureException(err);
+          toast.error(`${current.name}: ${err.message || 'Failed to parse payroll slip'}`);
+        }
+      }
+
+      remaining = remaining.slice(1);
+      setPendingFileQueue(remaining);
+    }
+
     setIsPasswordRequired(false);
-    setPendingPdfBuffer(null);
     setPdfPassword('');
-
-    const res =
-      parsed.text && parsed.text.length > 50
-        ? await parsePayrollSlip({ text: parsed.text })
-        : await parsePayrollSlip({ pdf_base64: arrayBufferToBase64(buffer.slice(0)) });
-
-    setPendingDrafts((prev) => [...prev, { draft: res.draft, sourceType: 'PDF' }]);
-    return true;
+    setPendingFileQueue([]);
   };
 
   const handleFilesSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -168,19 +238,17 @@ export const PayrollTaxPage: React.FC<Props> = ({ isPrivacyMode = false, onBack 
 
     setParsing(true);
     try {
-      for (const file of files) {
-        const buffer = await file.arrayBuffer();
-        const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
-        if (isPdf) {
-          const ok = await processSinglePdf(buffer);
-          if (!ok) break;
-        } else {
-          const b64 = arrayBufferToBase64(buffer);
-          const mime = file.type || 'image/png';
-          const res = await parsePayrollSlip({ image_base64: b64, mime_type: mime });
-          setPendingDrafts((prev) => [...prev, { draft: res.draft, sourceType: 'IMAGE' }]);
-        }
-      }
+      const queued: QueuedSlipFile[] = await Promise.all(
+        files.map(async (file) => ({
+          name: file.name,
+          buffer: await file.arrayBuffer(),
+          isPdf: file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf'),
+          mimeType: file.type || 'image/png',
+        }))
+      );
+      const combinedQueue = [...pendingFileQueue, ...queued];
+      setPendingFileQueue(combinedQueue);
+      await processFileQueue(combinedQueue);
     } catch (err: any) {
       Sentry.captureException(err);
       toast.error(err.message || 'Failed to parse payroll slip');
@@ -192,12 +260,29 @@ export const PayrollTaxPage: React.FC<Props> = ({ isPrivacyMode = false, onBack 
 
   const handlePasswordUnlock = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!pendingPdfBuffer || !pdfPassword) return;
+    if (pendingFileQueue.length === 0 || !pdfPassword) return;
     setParsing(true);
     try {
-      await processSinglePdf(pendingPdfBuffer, pdfPassword);
+      await processFileQueue(pendingFileQueue, pdfPassword);
     } catch (err: any) {
       toast.error(err.message || t('pdfPasswordWrong'));
+    } finally {
+      setParsing(false);
+    }
+  };
+
+  const handleSkipLockedFile = async () => {
+    if (pendingFileQueue.length === 0) return;
+    const nextQueue = pendingFileQueue.slice(1);
+    setPendingFileQueue(nextQueue);
+    setPdfPassword('');
+    if (nextQueue.length === 0) {
+      setIsPasswordRequired(false);
+      return;
+    }
+    setParsing(true);
+    try {
+      await processFileQueue(nextQueue);
     } finally {
       setParsing(false);
     }
@@ -511,6 +596,9 @@ export const PayrollTaxPage: React.FC<Props> = ({ isPrivacyMode = false, onBack 
             onPasswordChange={setPdfPassword}
             onSubmit={handlePasswordUnlock}
             loading={parsing}
+            fileName={pendingFileQueue[0]?.name}
+            remainingCount={Math.max(0, pendingFileQueue.length - 1)}
+            onSkip={handleSkipLockedFile}
           />
         )}
 
