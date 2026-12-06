@@ -226,7 +226,7 @@ describe('PayrollTaxPage & Thai PIT Engine', () => {
     expect(screen.getByText('70,000.00')).toBeInTheDocument();
 
     // What-If Simulator input accepts comma-formatted numbers and formats on blur
-    const rmfInput = screen.getByLabelText(/Simulate Extra RMF|จำลองซื้อ RMF เพิ่ม/) as HTMLInputElement;
+    const rmfInput = (await screen.findByLabelText(/Simulate Extra RMF|จำลองซื้อ RMF เพิ่ม/)) as HTMLInputElement;
     fireEvent.focus(rmfInput);
     fireEvent.change(rmfInput, { target: { value: '100,000' } });
     fireEvent.blur(rmfInput);
@@ -449,5 +449,82 @@ describe('PayrollTaxPage & Thai PIT Engine', () => {
     await waitFor(() => {
       expect(deleteMock).toHaveBeenCalledWith('pr-1');
     });
+  });
+
+  it('preserves forecast=false after saving a record without stale loadAll closure', async () => {
+    const getSummaryMock = vi.mocked(api.getTaxSummary);
+    const updateMock = vi.mocked(api.updatePayrollRecord);
+    getSummaryMock.mockClear();
+    updateMock.mockClear();
+
+    render(
+      <ToastProvider>
+        <I18nProvider>
+          <PayrollTaxPage isPrivacyMode={false} />
+        </I18nProvider>
+      </ToastProvider>
+    );
+
+    await screen.findByText('Acme Tech Co., Ltd.');
+
+    // Uncheck forecast
+    const forecastCheckbox = screen.getAllByLabelText(/ประมาณการครบ 12 เดือน|Project full 12 months/i)[0] as HTMLInputElement;
+    expect(forecastCheckbox.checked).toBe(true);
+    fireEvent.click(forecastCheckbox);
+
+    await waitFor(() => {
+      expect(getSummaryMock).toHaveBeenLastCalledWith(
+        expect.any(Number),
+        expect.objectContaining({ project: false })
+      );
+    });
+
+    getSummaryMock.mockClear();
+
+    // Edit & save record -> loadAll must NOT call getTaxSummary with stale project=true
+    const editBtn = screen.getByLabelText(/Edit 2026-11|แก้ไขเดือน 2026-11/i);
+    fireEvent.click(editBtn);
+    const saveBtn = screen.getByRole('button', { name: /Save to Ledger|ยืนยันบันทึกลงประวัติรายเดือน/i });
+    fireEvent.click(saveBtn);
+
+    await waitFor(() => {
+      expect(updateMock).toHaveBeenCalled();
+      expect(getSummaryMock).toHaveBeenCalled();
+    });
+
+    for (const call of getSummaryMock.mock.calls) {
+      expect(call[1]).toEqual(expect.objectContaining({ project: false }));
+    }
+  });
+
+  it('calls getTaxSummary once on mount and shows error toast when summary fails', async () => {
+    const getSummaryMock = vi.mocked(api.getTaxSummary);
+    getSummaryMock.mockClear();
+
+    const { unmount } = render(
+      <ToastProvider>
+        <I18nProvider>
+          <PayrollTaxPage isPrivacyMode={false} />
+        </I18nProvider>
+      </ToastProvider>
+    );
+
+    await screen.findByText('Acme Tech Co., Ltd.');
+    await waitFor(() => {
+      expect(getSummaryMock).toHaveBeenCalledTimes(1);
+    });
+    unmount();
+
+    // Now simulate summary failure -> error toast must appear
+    getSummaryMock.mockRejectedValueOnce(new Error('Summary service unavailable'));
+    render(
+      <ToastProvider>
+        <I18nProvider>
+          <PayrollTaxPage isPrivacyMode={false} />
+        </I18nProvider>
+      </ToastProvider>
+    );
+
+    expect(await screen.findByText('Summary service unavailable')).toBeInTheDocument();
   });
 });

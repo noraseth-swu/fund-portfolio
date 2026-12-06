@@ -1182,7 +1182,7 @@ pub async fn update_payroll_record(
     .bind(&auth.user_id)
     .execute(&state.pool)
     .await
-    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    .map_err(|e| map_payroll_update_error(e, &trimmed_month))?;
 
     if res.rows_affected() == 0 {
         return Err((
@@ -1194,6 +1194,18 @@ pub async fn update_payroll_record(
     Ok(Json(
         serde_json::json!({ "success": true, "id": id, "pay_month": trimmed_month }),
     ))
+}
+
+fn map_payroll_update_error(err: sqlx::Error, pay_month: &str) -> (StatusCode, String) {
+    let msg = err.to_string();
+    if msg.contains("UNIQUE constraint failed") {
+        (
+            StatusCode::CONFLICT,
+            format!("Payroll record for {} already exists", pay_month),
+        )
+    } else {
+        (StatusCode::INTERNAL_SERVER_ERROR, msg)
+    }
 }
 
 /// DELETE /api/payroll/records/{id}
@@ -1600,5 +1612,32 @@ mod tests {
         // Thai ESG (300k) + Thai ESGX (300k) must NOT share a single 300k cap
         assert!((res.portfolio_tax_fund_deduction - 300_000.0).abs() < 0.01);
         assert!(res.personal_and_other_allowances >= 360_000.0); // 60k personal + 300k ESGX + 9k SSO
+    }
+
+    #[tokio::test]
+    async fn test_concurrent_update_unique_violation_maps_to_409() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TABLE payroll_records (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, pay_month TEXT NOT NULL, UNIQUE(user_id, pay_month))",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO payroll_records VALUES ('r1', 'u1', '2026-01'), ('r2', 'u1', '2026-02')")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let err = sqlx::query("UPDATE payroll_records SET pay_month = '2026-02' WHERE id = 'r1'")
+            .execute(&pool)
+            .await
+            .unwrap_err();
+        let (status, msg) = map_payroll_update_error(err, "2026-02");
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert!(msg.contains("2026-02"));
     }
 }

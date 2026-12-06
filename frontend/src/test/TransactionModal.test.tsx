@@ -162,10 +162,10 @@ describe('TransactionModal Submission and Real-time Calculation', () => {
     const saveBtn = screen.getByRole('button', { name: /บันทึกรายการ$|Save Transaction$/i });
     fireEvent.click(saveBtn);
 
-    // Error should be visible and not silent
+    // Error should be visible and rendered only once
     await waitFor(() => {
       const errorElements = screen.getAllByText(/กรุณาระบุหรือเลือกกองทุน|Please select or enter a fund/i);
-      expect(errorElements.length).toBeGreaterThan(0);
+      expect(errorElements).toHaveLength(1);
     });
     expect(api.createTransaction).not.toHaveBeenCalled();
   });
@@ -213,5 +213,47 @@ describe('TransactionModal Submission and Real-time Calculation', () => {
     });
     expect(mockOnSuccess).toHaveBeenCalled();
     expect(mockOnClose).toHaveBeenCalled();
+  });
+
+  it('computes SELL net proceeds (units * price - fee) in live total and renders a single duplicate prompt', async () => {
+    const dupErr: any = new Error('Duplicate transaction detected');
+    dupErr.status = 409;
+    dupErr.duplicate = true;
+    (api.createTransaction as any).mockRejectedValueOnce(dupErr);
+
+    render(
+      <I18nProvider>
+        <TransactionModal
+          isOpen={true}
+          onClose={vi.fn()}
+          onSuccess={vi.fn()}
+        />
+      </I18nProvider>
+    );
+
+    fireEvent.change(screen.getByPlaceholderText(/K-USA/i), { target: { value: 'SCBS&P500E' } });
+
+    // Switch to SELL
+    const sellBtn = screen.getByRole('button', { name: /SELL|ขาย/i });
+    fireEvent.click(sellBtn);
+
+    const zeroInputs = screen.getAllByPlaceholderText('0.0000');
+    fireEvent.change(zeroInputs[0], { target: { value: '10' } }); // price
+    fireEvent.change(zeroInputs[1], { target: { value: '100' } }); // units
+
+    const [amountInput, feeInput] = screen.getAllByPlaceholderText('0.00') as HTMLInputElement[];
+    fireEvent.change(feeInput, { target: { value: '50' } });
+
+    // Live total must show 100 * 10 - 50 = 950.00
+    expect(amountInput.value).toBe('950.00');
+
+    // Trigger duplicate 409 and verify only ONE confirmation prompt is rendered
+    const saveBtn = screen.getByRole('button', { name: /บันทึกรายการ$|Save Transaction$/i });
+    fireEvent.click(saveBtn);
+
+    const confirmButtons = await screen.findAllByRole('button', {
+      name: /ยืนยันบันทึกซ้ำ|Confirm Duplicate/i,
+    });
+    expect(confirmButtons).toHaveLength(1);
   });
 });

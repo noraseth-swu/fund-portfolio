@@ -631,7 +631,7 @@
 
 ### 🔴 Critical
 
-- [ ] **Task 39.1: Authentication bypass — สวมรอยผู้ใช้คนอื่นได้** (`backend/src/api/auth.rs:26`)
+- [x] **Task 39.1: Authentication bypass — สวมรอยผู้ใช้คนอื่นได้** (`backend/src/api/auth.rs:26`)
   - **Issue:** backend เชื่อ header `X-User-Id` จาก client โดยตรง, Bearer JWT แค่ถอด base64 เอา `sub` โดยไม่ตรวจ signature/`exp`/`iss` และถ้าไม่มี header จะตกเป็น `default_user` ประกอบกับ server bind `0.0.0.0` และ CORS `Any` (`api/mod.rs:26`, `main.rs:142`)
   - **ผลกระทบ:** `curl -H 'X-User-Id: user_abc' .../api/portfolio` หรือ JWT ปลอม → อ่าน/แก้/ลบพอร์ต ธุรกรรม และ settings (Gmail app password, วันเกิด, เลขบัตร 5 ตัวท้าย) ของผู้ใช้อื่นได้
   - **Solution:** ตรวจ JWT ด้วย JWKS ของ Clerk (signature, `exp`, `iss`, `azp`) ตัด `X-User-Id` และ fallback `default_user` ออกใน production (เปิดเฉพาะเมื่อตั้ง env dev ชัดเจน) จำกัด CORS เป็น origin ของแอป
@@ -644,14 +644,14 @@
   - **Solution:** แยกด้วยรูปแบบ proj_id ของ SEC (เช่น `^M\d{4}_\d{4}$`) หรือเช็คว่ามีในตาราง funds แทนการดูตัวอักษรแรก
   - **Verification:** unit test `is_stock_asset` กับ META, MU, MA, MSFT (true) และ proj_id SEC (false)
 
-- [ ] **Task 39.3: รายการขาย (SELL) คิดค่าธรรมเนียมผิดทิศ → Realized P/L สูงเกินจริง** (`frontend/src/components/TransactionModal.tsx:305`)
+- [x] **Task 39.3: รายการขาย (SELL) คิดค่าธรรมเนียมผิดทิศ → Realized P/L สูงเกินจริง** (`frontend/src/components/TransactionModal.tsx`)
   - **Issue:** ฟอร์มใช้สูตรฝั่งซื้อกับทุกประเภท (`total = units*price + fee`, `units = (amount - fee)/price`) แต่ `engine.rs:144` คิดยอดขายสุทธิเป็น `total_amount - fee` ค่าธรรมเนียมจึงหักล้างกันเอง
   - **ผลกระทบ:** ขาย 100 หน่วย NAV 10 fee 50 ทุน 9 → ได้ Realized P/L +100 แทน +50
   - **Solution:** ถ้า SELL ใช้ `total = units*price - fee` และ `units = (amount + fee)/price` และเขียนความหมายของ `total_amount` ให้ตรงกันทั้ง frontend และ engine (ตรวจ BatchTransactionTable ด้วย)
   - **Phase A Note:** แก้ fallback/Golden Rule ฝั่ง backend (`handlers.rs`, `repository.rs`), `email_harvester.py`, CSV/Review queue, `transactionMath.ts` (clamp negative fee), และ `sell_net_proceeds_v1` (แปลงเฉพาะ `units*price + fee` โดยคง `:dup:` และตรวจ UNIQUE collision) แล้ว; **ยังค้าง:** (1) `TransactionModal.tsx:480` ยอดรวมในฟอร์ม SELL (Phase B), (2) ตรวจแถว `SELL` กำกวม (`stored_total == units*price` ที่มี `fee > 0`) ที่ migration ข้ามไว้จาก warning log, (3) **สำรอง `portfolio.db` บน homelab ก่อน deploy**
   - **Verification:** Vitest สูตรคำนวณ SELL ทั้งสามทิศทาง + Rust test Realized P/L กรณีมีค่าธรรมเนียม + ทดสอบ `:dup:` และ Golden Rule ใน Review queue
 
-- [ ] **Task 39.4: รายการซ้ำถูกทิ้งเงียบๆ แต่ UI ขึ้นว่าบันทึกสำเร็จ** (`backend/src/api/handlers.rs:400`)
+- [x] **Task 39.4: รายการซ้ำถูกทิ้งเงียบๆ แต่ UI ขึ้นว่าบันทึกสำเร็จ** (`backend/src/api/handlers.rs:400`)
   - **Issue:** `create_transaction` ตอบ 201 พร้อม `inserted:false` เมื่อ idempotency_key ชน (key = user, platform, fund, date, type, units, amount, note) แต่ `createTransaction` ใน `lib/api.ts` และ `TransactionModal.tsx:340` ไม่ดู `inserted`
   - **ผลกระทบ:** DCA กองเดียวกัน 1,000 บาทสองครั้งในวันเดียว → ครั้งที่สองหาย พอร์ตขาด 1,000 บาท
   - **Solution:** ตอบ 409 หรือให้ frontend เช็ค `inserted` แล้วถามผู้ใช้ว่า "พบรายการซ้ำ ต้องการบันทึกเพิ่มหรือไม่" (กรณียืนยันให้ใส่ตัวแยก เช่น sequence ลง key) และแก้ return type ของ `createTransaction` ให้ตรงกับ `{success, inserted, transaction}`
@@ -659,12 +659,12 @@
 
 ### 🟠 High
 
-- [ ] **Task 39.5: ประเภทรายการที่ไม่รู้จักถูกนับเป็น BUY** (`backend/src/domain/models.rs:67`)
+- [x] **Task 39.5: ประเภทรายการที่ไม่รู้จักถูกนับเป็น BUY** (`backend/src/domain/models.rs:67`)
   - **Issue:** `TransactionType::from_str` คืน `Buy` เป็นค่า default และ `commit_pending_transactions` (`db/repository.rs` ~2190) ใส่ `trans_type` ดิบลงตารางโดยไม่ validate
   - **ผลกระทบ:** Gemini/CSV ส่ง `REDEMPTION` หรือ `SWITCH OUT` → หน่วยและต้นทุนเพิ่มแทนที่จะลด
   - **Solution:** ให้ `from_str` คืน `Result` แล้ว reject ค่าที่ไม่รู้จักทั้งตอนสร้าง/แก้ pending และตอน commit พร้อม map คำพ้อง (`REDEMPTION`, `RED`, `SWITCH OUT`, `SWO` → SELL; `SUBSCRIPTION`, `SWITCH IN`, `SWI` → BUY)
 
-- [ ] **Task 39.6: ค่าลับถูกส่งให้ Python harvester ทาง command-line** (`backend/src/api/handlers.rs:1338`, ~1049, ~1713)
+- [x] **Task 39.6: ค่าลับถูกส่งให้ Python harvester ทาง command-line** (`backend/src/api/handlers.rs:1338`, ~1049, ~1713)
   - **Issue:** Gmail app password, Gemini API key, วันเกิด และเลขบัตร 5 ตัวท้ายอยู่ใน argv ของ `start_email_sync`, `sync_email_statements`, `test_email_connection` ดูได้ด้วย `ps -ef` หรือ `/proc/<pid>/cmdline`
   - **Solution:** ส่งผ่าน env var ของ child process หรือเขียนเป็น JSON ลง stdin แล้วปรับ `email_harvester.py` ให้อ่านจากช่องทางนั้น
 
@@ -687,7 +687,7 @@
 - [x] **Task 39.10: PVD ส่วนเกิน 10,000 บาทยังไม่มีเพดาน 15% ของค่าจ้าง** (`backend/src/api/payroll_tax.rs`)
   - **Solution:** จำกัดส่วนยกเว้นที่ `min(pvd_total - 10,000, 15% ของค่าจ้าง)` และรวมกับกลุ่มเกษียณ 500,000 ตามเดิม
 
-- [ ] **Task 39.11: `update_transaction` อาจได้ 500 และไม่ resolve share class** (`backend/src/api/handlers.rs`)
+- [x] **Task 39.11: `update_transaction` อาจได้ 500 และไม่ resolve share class** (`backend/src/api/handlers.rs`)
   - **Issue:** คำนวณ idempotency_key ใหม่ตอนแก้ไขแล้วอาจชน UNIQUE กับรายการอื่น และไม่ resolve `proj_id`/share class เหมือนตอน insert
   - **Solution:** ตอบ 409 พร้อมข้อความเมื่อชน และเรียก resolver ตัวเดียวกับ path insert
 
@@ -767,7 +767,7 @@
 
 ### D. หน้าภาษีเงินเดือน (`PayrollTaxPage.tsx`) — เสริมจาก Slice 38
 
-- [ ] **Task 40.15: ตารางกระพริบและยิง API ทุกครั้งที่พิมพ์โบนัส**
+- [x] **Task 40.15: ตารางกระพริบและยิง API ทุกครั้งที่พิมพ์โบนัส**
   - **Issue:** `expectedBonus`/`forecastEnabled` อยู่ใน deps ของ `loadAll` (บรรทัด 154) และ loading แทนที่ตารางทั้งก้อน (บรรทัด 720)
   - **Solution:** debounce ช่องโบนัส, โหลดเฉพาะ tax summary ไม่ต้องโหลดตารางใหม่, ระหว่างโหลดแสดงข้อมูลเดิม
 
@@ -829,8 +829,16 @@
 
 > ลำดับงานที่เหลือทั้งหมด รายละเอียดของแต่ละข้ออยู่ใน Slice 39 / 40 / 41 ด้านบนและด้านล่าง
 
-- [ ] **Phase 1 — Security (39.1 ส่วนที่เหลือ, 39.6):** จำกัดการดึง JWKS (single-flight + cooldown), บังคับ `iss` / `azp` / `aud` (ขาด env แล้วบูตไม่ขึ้น), เทส JWT ด้วย RS256 จริง (ลายเซ็นผิด, `exp` หมดอายุ, `X-User-Id` อย่างเดียว), ยืนยันว่าไม่มีค่าลับใน argv ทั้ง 3 path
-- [ ] **Phase 2 — ความถูกต้องของตัวเลข:** ยอดรวมฟอร์ม SELL ใน `TransactionModal.tsx:480-488`, กล่องเตือนรายการซ้ำขึ้นสองกล่อง, stale closure ของ `loadAll` ใน `PayrollTaxPage.tsx`, `update_payroll_record` ชน UNIQUE ได้ 500, ตรวจยืนยัน 39.5 และ 39.11
+- [x] **Phase 1 — Security (39.1 ส่วนที่เหลือ, 39.6):** จำกัดการดึง JWKS (single-flight + cooldown), บังคับ `iss` / `azp` / `aud` (ขาด env แล้วบูตไม่ขึ้น), เทส JWT ด้วย RS256 จริง (ลายเซ็นผิด, `exp` หมดอายุ, `X-User-Id` อย่างเดียว), ยืนยันว่าไม่มีค่าลับใน argv ทั้ง 3 path *(Done 2026-12-07)*
+  - JWKS: `fetched_at` เปลี่ยนเฉพาะตอนดึงสำเร็จ แยก `last_attempt_at`, cache ว่าง backoff 3 วินาที, cooldown 8 วินาที, ดึงล้มใช้กุญแจเดิมต่อ, กรอง `iss` / `azp` ก่อนแตะ JWKS
+  - startup ล้มถ้าขาด `CLERK_ISSUER` / `CLERK_AUTHORIZED_PARTIES` หรือเปิด `ALLOW_INSECURE_DEV_AUTH` คู่กับ JWKS, ตัด `/` ท้าย issuer และ azp, `aud` ตรวจเมื่อตั้ง `CLERK_AUDIENCE` เท่านั้น (Clerk session token ไม่มี `aud`)
+  - harvester ลบ flag ค่าลับออกจาก argparse รับจาก env `HARVESTER_*` อย่างเดียว พร้อมเทสรัน process จริง
+- [x] **Phase 2 — ความถูกต้องของตัวเลข:** ยอดรวมฟอร์ม SELL ใน `TransactionModal.tsx:480-488`, กล่องเตือนรายการซ้ำขึ้นสองกล่อง, stale closure ของ `loadAll` ใน `PayrollTaxPage.tsx`, `update_payroll_record` ชน UNIQUE ได้ 500, ตรวจยืนยัน 39.5 และ 39.11 *(Done 2026-12-07)*
+- **ข้อสังเกตจาก review Phase 1–2 (ไม่ blocking):**
+  - [ ] **JWKS prefilter กันได้แค่ทราฟฟิกขยะ:** payload ยังไม่ได้ตรวจลายเซ็น ผู้โจมตีปลอม `iss` / `azp` ที่ถูกต้องได้ (ค่าเห็นได้จาก token จริง) จึงสั่ง refresh ได้ 1 ครั้งต่อ 8 วินาที และบล็อก `kid` ใหม่หลังหมุนกุญแจได้ไม่เกิน 8 วินาที — ยอมรับได้ตอนนี้ ถ้าต้องการปิดสนิทให้พิจารณา rate limit ต่อ IP ที่ Cloudflare หรือให้ frontend retry เมื่อได้ 401 `Unknown JWT key id`
+  - [ ] **หน้าภาษี: โหลดรายการล้มตอนเปลี่ยนปีแล้วการ์ดสรุปยังแสดงตัวเลขของปีก่อน** (`PayrollTaxPage.tsx:179`): effect ข้ามเมื่อ `summaryRequest.taxYear !== taxYear` → ล้าง `summary` ทันทีเมื่อเปลี่ยน `taxYear` หรือแสดงสถานะว่าข้อมูลยังไม่ใช่ปีที่เลือก
+  - [ ] **i18n:** `'Failed to load tax summary'` ใน `PayrollTaxPage.tsx:204` เป็นข้อความอังกฤษฮาร์ดโค้ด (รวมกับ Task 40.6)
+  - [ ] **Deploy env:** ต้องตั้ง `CLERK_ISSUER` และ `CLERK_AUTHORIZED_PARTIES` ใน Dockge stack และห้ามตั้ง `ALLOW_INSECURE_DEV_AUTH` ไม่อย่างนั้น backend บูตไม่ขึ้น
 - [ ] **Phase 3 — Slice 41** (`entry_origin` / `amount_basis` และงานที่ย้ายมา)
 - [ ] **Phase 4 — 39.12:** ย้าย `payroll_tax.rs` ไปใช้ `Decimal` ทั้งไฟล์
 - [ ] **Phase 5 — Slice 40 ที่เหลือ:** แก้ modal stack (Esc / Tab ซ้อนกล่อง) แล้วย้าย modal อีก 10 ตัวไปใช้ `<Modal>`, 40.2–40.8, 40.10–40.11, 40.15–40.16, 40.18, 40.20, 40.22–40.24

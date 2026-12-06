@@ -479,13 +479,15 @@ export const TransactionModal: React.FC<Props> = ({
 
   const totalCalculated = totalAmount && parseFloat(totalAmount) > 0
     ? parseFloat(totalAmount).toFixed(2)
-    : (units && unitPrice ? (parseFloat(units) * parseFloat(unitPrice) + (parseFloat(fee) || 0)).toFixed(2) : '0.00');
+    : (units && unitPrice
+        ? computeTotalAmount(transType, parseFloat(units) || 0, parseFloat(unitPrice) || 0, parseFloat(fee) || 0).toFixed(2)
+        : '0.00');
 
   const batchTotalAmount = batchRows.reduce((sum, r) => {
     const u = parseFloat(r.units) || 0;
     const p = parseFloat(r.unitPrice) || 0;
     const f = parseFloat(r.fee) || 0;
-    return sum + (u > 0 && p > 0 ? u * p + f : 0);
+    return sum + (u > 0 && p > 0 ? computeTotalAmount(r.transType, u, p, f) : 0);
   }, 0);
 
   return (
@@ -550,39 +552,6 @@ export const TransactionModal: React.FC<Props> = ({
             </div>
           )}
         </div>
-
-        {duplicatePromptOpen && (
-          <div className="mb-4 p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200 text-xs space-y-2.5">
-            <div className="font-bold flex items-center gap-2">
-              <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
-              <span>{t('txDuplicateTitle')}</span>
-            </div>
-            <p className="text-amber-800 dark:text-amber-200/90">{t('txDuplicateDesc')}</p>
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setDuplicatePromptOpen(false)}
-                className="px-3 py-1.5 rounded-lg border border-amber-300 dark:border-amber-700 font-semibold hover:bg-amber-100 dark:hover:bg-amber-900/40 cursor-pointer"
-              >
-                {t('btnCancel')}
-              </button>
-              <button
-                type="button"
-                onClick={() => submitSingle(true)}
-                className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-bold cursor-pointer"
-              >
-                {t('txConfirmDuplicateBtn')}
-              </button>
-            </div>
-          </div>
-        )}
-
-        {error && (
-          <div className="mb-4 p-3 rounded-xl bg-rose-950/60 border border-rose-800 text-rose-300 text-xs flex items-center gap-2">
-            <AlertCircle className="w-4 h-4 shrink-0" />
-            <span>{error}</span>
-          </div>
-        )}
 
         {/* MODE 1: SINGLE ENTRY */}
         {entryMode === 'single' && (
@@ -853,32 +822,32 @@ export const TransactionModal: React.FC<Props> = ({
 
             {/* Inline validation / error feedback right above submit buttons */}
             {duplicatePromptOpen && (
-          <div className="mb-4 p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200 text-xs space-y-2.5">
-            <div className="font-bold flex items-center gap-2">
-              <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
-              <span>{t('txDuplicateTitle')}</span>
-            </div>
-            <p className="text-amber-800 dark:text-amber-200/90">{t('txDuplicateDesc')}</p>
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setDuplicatePromptOpen(false)}
-                className="px-3 py-1.5 rounded-lg border border-amber-300 dark:border-amber-700 font-semibold hover:bg-amber-100 dark:hover:bg-amber-900/40 cursor-pointer"
-              >
-                {t('btnCancel')}
-              </button>
-              <button
-                type="button"
-                onClick={() => submitSingle(true)}
-                className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-bold cursor-pointer"
-              >
-                {t('txConfirmDuplicateBtn')}
-              </button>
-            </div>
-          </div>
-        )}
+              <div className="mb-4 p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200 text-xs space-y-2.5">
+                <div className="font-bold flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                  <span>{t('txDuplicateTitle')}</span>
+                </div>
+                <p className="text-amber-800 dark:text-amber-200/90">{t('txDuplicateDesc')}</p>
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setDuplicatePromptOpen(false)}
+                    className="px-3 py-1.5 rounded-lg border border-amber-300 dark:border-amber-700 font-semibold hover:bg-amber-100 dark:hover:bg-amber-900/40 cursor-pointer"
+                  >
+                    {t('btnCancel')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => submitSingle(true)}
+                    className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-bold cursor-pointer"
+                  >
+                    {t('txConfirmDuplicateBtn')}
+                  </button>
+                </div>
+              </div>
+            )}
 
-        {error && (
+            {error && (
               <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs flex items-center gap-2 animate-in fade-in">
                 <AlertCircle className="w-4 h-4 shrink-0 text-rose-600 dark:text-rose-400" />
                 <span className="font-semibold">{error}</span>
@@ -926,6 +895,13 @@ export const TransactionModal: React.FC<Props> = ({
               brokers={brokers}
               defaultPlatform={platform}
             />
+
+            {error && (
+              <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs flex items-center gap-2 animate-in fade-in">
+                <AlertCircle className="w-4 h-4 shrink-0 text-rose-600 dark:text-rose-400" />
+                <span className="font-semibold">{error}</span>
+              </div>
+            )}
 
             {/* Batch Bottom Toolbar */}
             <div className="pt-3 border-t border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">

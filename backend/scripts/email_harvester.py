@@ -2358,36 +2358,37 @@ def main():
     parser.add_argument("--action", required=True, choices=["test", "sync"])
     parser.add_argument("--user-id", default="default_user")
     parser.add_argument("--gmail", required=True)
-    parser.add_argument("--app-password", default=os.environ.get("HARVESTER_APP_PASSWORD", ""))
-    parser.add_argument("--dob-day", default=os.environ.get("HARVESTER_DOB_DAY", "01"))
-    parser.add_argument("--dob-month", default=os.environ.get("HARVESTER_DOB_MONTH", "01"))
-    parser.add_argument("--dob-year-ce", default=os.environ.get("HARVESTER_DOB_YEAR_CE", "1980"))
-    parser.add_argument("--dob-year-be", default=os.environ.get("HARVESTER_DOB_YEAR_BE", "2523"))
-    parser.add_argument("--national-id-last5", default=os.environ.get("HARVESTER_NATIONAL_ID_LAST5", ""))
     parser.add_argument("--db-path", default="portfolio.db")
-    parser.add_argument("--gemini-api-key", default=os.environ.get("HARVESTER_GEMINI_API_KEY", ""))
     parser.add_argument("--max-emails", type=int, default=0)
     parser.add_argument("--concurrency", type=int, default=5, help="Number of concurrent worker threads")
     
     args = parser.parse_args()
-    if not args.app_password:
-        parser.error("--app-password or HARVESTER_APP_PASSWORD is required")
+    app_password = os.environ.get("HARVESTER_APP_PASSWORD", "")
+    dob_day = os.environ.get("HARVESTER_DOB_DAY", "01")
+    dob_month = os.environ.get("HARVESTER_DOB_MONTH", "01")
+    dob_year_ce = os.environ.get("HARVESTER_DOB_YEAR_CE", "1980")
+    dob_year_be = os.environ.get("HARVESTER_DOB_YEAR_BE", "2523")
+    national_id_last5 = os.environ.get("HARVESTER_NATIONAL_ID_LAST5", "")
+    gemini_api_key = os.environ.get("HARVESTER_GEMINI_API_KEY", "")
+
+    if not app_password:
+        parser.error("HARVESTER_APP_PASSWORD environment variable is required")
     
     if args.action == "test":
-        res = test_imap_connection(args.gmail, args.app_password)
+        res = test_imap_connection(args.gmail, app_password)
         print(json.dumps(res, ensure_ascii=False))
     elif args.action == "sync":
         res = sync_gmail(
             args.user_id,
             args.gmail,
-            args.app_password,
-            args.dob_day,
-            args.dob_month,
-            args.dob_year_ce,
-            args.dob_year_be,
-            args.national_id_last5,
+            app_password,
+            dob_day,
+            dob_month,
+            dob_year_ce,
+            dob_year_be,
+            national_id_last5,
             args.db_path,
-            args.gemini_api_key,
+            gemini_api_key,
             args.max_emails,
             args.concurrency
         )

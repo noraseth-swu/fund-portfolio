@@ -2621,4 +2621,163 @@ mod tests {
         assert!(TransactionType::try_from_str("UNKNOWN").is_err());
         assert!(TransactionType::try_from_str("FX_SWAP").is_err());
     }
+
+    #[test]
+    fn test_command_new_never_passes_secrets_in_argv() {
+        let src = include_str!("handlers.rs");
+        let code_only = src.split("#[cfg(test)]").next().unwrap_or(src);
+        let forbidden_flags = [
+            "--app-password",
+            "--gemini-key",
+            "--gemini-api-key",
+            "--api-key",
+            "--password",
+            "--dob",
+            "--dob-day",
+            "--dob-month",
+            "--dob-year-ce",
+            "--dob-year-be",
+            "--national-id",
+            "--national-id-last5",
+        ];
+
+        let mut cmd_sites = 0;
+        let mut search_from = 0;
+        while let Some(pos) = code_only[search_from..].find("Command::new(python_executable())") {
+            cmd_sites += 1;
+            let start = search_from + pos;
+            let window_end = (start + 1500).min(code_only.len());
+            let snippet = &code_only[start..window_end];
+
+            for flag in forbidden_flags {
+                assert!(
+                    !snippet.contains(flag),
+                    "Secret CLI flag {} must never appear in Command::new(python_executable())",
+                    flag
+                );
+            }
+            assert!(
+                snippet.contains("HARVESTER_APP_PASSWORD"),
+                "Expected HARVESTER_APP_PASSWORD to be passed via .env()"
+            );
+            search_from = start + 1;
+        }
+        assert_eq!(cmd_sites, 3, "Expected exactly 3 python harvester Command::new sites");
+    }
+
+    #[tokio::test]
+    async fn test_update_transaction_returns_409_on_duplicate_and_resolves_proj_id() {
+        let pool = crate::db::init_db("sqlite::memory:").await.unwrap();
+        sqlx::query(
+            "INSERT INTO funds (proj_id, proj_abbr_name, proj_name_th, proj_name_en) VALUES ('M0001_2557', 'SCBS&P500E', 'SCB S&P500', 'SCB S&P500')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let state = Arc::new(AppState {
+            pool: pool.clone(),
+            api_key: String::new(),
+            gemini_api_key: String::new(),
+            email_sync_pids: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
+        });
+        let auth = AuthUser {
+            user_id: "u1".to_string(),
+        };
+
+        let tx1 = Transaction {
+            id: "tx-1".to_string(),
+            idempotency_key: Some(Transaction::compute_idempotency_key(
+                "u1",
+                "KBANK",
+                "M0001_2557",
+                Some("SCBS&P500E"),
+                "2026-01-10",
+                "BUY",
+                &Decimal::new(100, 0),
+                &Decimal::new(1000, 0),
+                None,
+            )),
+            proj_id: "M0001_2557".to_string(),
+            fund_abbr: Some("SCBS&P500E".to_string()),
+            platform: Platform::KBank,
+            trans_type: TransactionType::Buy,
+            trans_date: "2026-01-10".to_string(),
+            units: Decimal::new(100, 0),
+            unit_price: Decimal::new(10, 0),
+            total_amount: Decimal::new(1000, 0),
+            fee: Decimal::ZERO,
+            note: None,
+        };
+        let tx2 = Transaction {
+            id: "tx-2".to_string(),
+            idempotency_key: Some(Transaction::compute_idempotency_key(
+                "u1",
+                "KBANK",
+                "M0001_2557",
+                Some("SCBS&P500E"),
+                "2026-01-11",
+                "BUY",
+                &Decimal::new(100, 0),
+                &Decimal::new(1000, 0),
+                None,
+            )),
+            trans_date: "2026-01-11".to_string(),
+            ..tx1.clone()
+        };
+        assert!(Repository::insert_transaction(&pool, "u1", &tx1).await.unwrap());
+        assert!(Repository::insert_transaction(&pool, "u1", &tx2).await.unwrap());
+
+        // 1. Update tx-1 using fund abbreviation as proj_id -> resolves to M0001_2557
+        let ok_res = update_transaction(
+            auth.clone(),
+            State(state.clone()),
+            Path("tx-1".to_string()),
+            Json(CreateTransactionPayload {
+                platform: "KBANK".to_string(),
+                proj_id: "SCBS&P500E".to_string(),
+                fund_abbr: Some("SCBS&P500E".to_string()),
+                trans_type: "BUY".to_string(),
+                trans_date: "2026-01-12".to_string(),
+                units: Decimal::new(100, 0),
+                unit_price: Decimal::new(10, 0),
+                total_amount: Some(Decimal::new(1000, 0)),
+                fee: Some(Decimal::ZERO),
+                note: None,
+                allow_duplicate: None,
+            }),
+        )
+        .await;
+        assert!(ok_res.is_ok(), "Expected update_transaction to succeed: {:?}", ok_res.err());
+        let resolved_proj: String =
+            sqlx::query_scalar("SELECT proj_id FROM transactions WHERE id = 'tx-1'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(resolved_proj, "M0001_2557");
+
+        // 2. Update tx-1 to match tx-2's idempotency_key -> must return 409 CONFLICT
+        let conflict_err = update_transaction(
+            auth,
+            State(state),
+            Path("tx-1".to_string()),
+            Json(CreateTransactionPayload {
+                platform: "KBANK".to_string(),
+                proj_id: "M0001_2557".to_string(),
+                fund_abbr: Some("SCBS&P500E".to_string()),
+                trans_type: "BUY".to_string(),
+                trans_date: "2026-01-11".to_string(),
+                units: Decimal::new(100, 0),
+                unit_price: Decimal::new(10, 0),
+                total_amount: Some(Decimal::new(1000, 0)),
+                fee: Some(Decimal::ZERO),
+                note: None,
+                allow_duplicate: None,
+            }),
+        )
+        .await
+        .err()
+        .expect("Expected 409 CONFLICT on duplicate idempotency_key");
+        assert_eq!(conflict_err.0, StatusCode::CONFLICT);
+    }
 }

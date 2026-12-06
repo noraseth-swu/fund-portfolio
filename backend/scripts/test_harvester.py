@@ -823,5 +823,17 @@ SCBAM
         self.assertEqual(txs[2]["fund_code"], "K-TECH-A(A)")
         self.assertEqual(txs[2]["trans_type"], "SELL")
 
+    def test_cli_rejects_secret_flags_in_argv(self):
+        """email_harvester.py must reject secret CLI flags (must come from env vars only)."""
+        import subprocess
+        for flag in ["--app-password", "--gemini-api-key", "--national-id-last5", "--dob-day"]:
+            proc = subprocess.run(
+                [sys.executable, os.path.join(SCRIPTS_DIR, "email_harvester.py"), "--action", "test", "--gmail", "a@b.com", flag, "secret"],
+                capture_output=True,
+                text=True,
+                env={**os.environ, "HARVESTER_APP_PASSWORD": "dummy"},
+            )
+            self.assertNotEqual(proc.returncode, 0, f"Expected argparse error for {flag}")
+
 if __name__ == "__main__":
     unittest.main()

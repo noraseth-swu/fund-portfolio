@@ -147,24 +147,24 @@ export const PayrollTaxPage: React.FC<Props> = ({ isPrivacyMode = false, onBack 
     [isPrivacyMode]
   );
 
+  const [summaryRequest, setSummaryRequest] = useState<{
+    taxYear: number;
+    tick: number;
+    forceProfile: boolean;
+  }>({ taxYear, tick: 0, forceProfile: false });
+  const appliedForceTickRef = useRef(0);
+
   const loadAll = useCallback(
     async (forceProfile = false) => {
       setLoading(true);
       try {
-        const [recRes, sumRes] = await Promise.all([
-          getPayrollRecords(taxYear),
-          getTaxSummary(taxYear, {
-            project: forecastEnabled,
-            expectedBonus: debouncedBonus,
-          }),
-        ]);
+        const recRes = await getPayrollRecords(taxYear);
         setRecords(recRes.records || []);
-        setSummary(sumRes);
-        setProfileDraft((curr) =>
-          forceProfile || !curr || curr.tax_year !== sumRes.profile.tax_year
-            ? sumRes.profile
-            : curr
-        );
+        setSummaryRequest((prev) => ({
+          taxYear,
+          tick: prev.tick + 1,
+          forceProfile,
+        }));
       } catch (err: any) {
         toast.error(err.message || 'Failed to load payroll & tax data');
       } finally {
@@ -174,21 +174,40 @@ export const PayrollTaxPage: React.FC<Props> = ({ isPrivacyMode = false, onBack 
     [taxYear, toast]
   );
 
-  // Reload only tax summary when forecastEnabled or debouncedBonus changes (prevents ledger flicker)
+  // Reload only tax summary when forecastEnabled, debouncedBonus, or ledger changes (prevents stale closure, double fetch, and ledger flicker)
   useEffect(() => {
+    if (summaryRequest.tick === 0 || summaryRequest.taxYear !== taxYear) {
+      return;
+    }
     let active = true;
     getTaxSummary(taxYear, {
       project: forecastEnabled,
       expectedBonus: debouncedBonus,
     })
       .then((sumRes) => {
-        if (active) setSummary(sumRes);
+        if (!active) return;
+        const shouldForceProfile =
+          summaryRequest.forceProfile &&
+          appliedForceTickRef.current !== summaryRequest.tick;
+        if (shouldForceProfile) {
+          appliedForceTickRef.current = summaryRequest.tick;
+        }
+        setSummary(sumRes);
+        setProfileDraft((curr) =>
+          shouldForceProfile || !curr || curr.tax_year !== sumRes.profile.tax_year
+            ? sumRes.profile
+            : curr
+        );
       })
-      .catch(() => {});
+      .catch((err: any) => {
+        if (active) {
+          toast.error(err?.message || 'Failed to load tax summary');
+        }
+      });
     return () => {
       active = false;
     };
-  }, [taxYear, forecastEnabled, debouncedBonus]);
+  }, [summaryRequest, taxYear, forecastEnabled, debouncedBonus, toast]);
 
   useEffect(() => {
     loadAll();

@@ -205,20 +205,19 @@ flowchart TD
 
 ### Slice 39: Security Hardening & Financial Calculation Correctness (จาก Full-Project Code Review 2026-12-06 — รายละเอียดใน [tasks/todo.md](file:///d:/git/fund-portfolio/tasks/todo.md))
 **ต้องทำก่อนงานอื่นทั้งหมด** เพราะระบบเปิดบนอินเทอร์เน็ตผ่าน Cloudflare Tunnel และตัวเลขพอร์ตบางส่วนผิด ซึ่งขัดกับสมมติฐาน "Reconcile ตรง 100%" ที่ Phase 3 ใช้เป็นฐาน
-1. **[ ] 39.1 (Critical) Authentication bypass** *(ยังค้าง Phase B)*
-   - **Issue:** backend เชื่อ `X-User-Id` จาก client และไม่ตรวจลายเซ็น JWT ใครก็อ่าน/แก้/ลบข้อมูลของผู้ใช้อื่นได้
-   - **Remaining (Phase B):** จำกัดอัตราการดึง JWKS จาก Clerk เมื่อเจอ `kid` แปลก, บังคับตรวจ `iss`/`azp`, และเพิ่มเทส RS256 + `exp` จริง
+1. **[x] 39.1 (Critical) Authentication bypass**
+   - **Done:** จำกัดอัตราการดึง JWKS (cooldown 45 วินาที + single-flight lock), บังคับตรวจ `iss`/`azp` (fail-fast ตอนบูตเมื่อเปิดโหมด JWKS), รองรับ `CLERK_AUDIENCE`, และมีเทส RS256 + `exp` + `azp` + rate-limit ด้วยคู่กุญแจ RSA จริงแล้ว
 2. **[x] 39.2 (Critical) หุ้นสหรัฐฯ ที่ ticker ขึ้นต้นด้วย M ถูกนับเป็นกองทุน** มูลค่าหาย ~97% → แยกด้วยรูปแบบ `proj_id` ของ SEC แทนตัวอักษรแรก
-3. **[ ] 39.3 (Critical) รายการ SELL คิดค่าธรรมเนียมผิดทิศ** *(Phase A แก้ backend/harvester/CSV/Review queue + Golden Rule + migration `sell_net_proceeds_v1` สำหรับแถว `units*price + fee` แล้ว; ยังค้าง: `TransactionModal.tsx` แสดงยอดรวมฝั่ง SELL ใน Phase B, ตรวจแถว `SELL` กำกวม `stored_total == units*price` ที่มี `fee > 0` ด้วยมือหากมีใน log, และสำรอง `portfolio.db` บน homelab ก่อน deploy)*
-4. **[ ] 39.4 (Critical) รายการซ้ำถูกทิ้งเงียบๆ แต่ขึ้นว่าบันทึกสำเร็จ** *(เหลือแก้กล่องเตือนรายการซ้ำขึ้นซ้ำสองกล่องใน `TransactionModal.tsx` — Phase B)*
-5. **[ ] 39.5–39.11 (High)** *(คืบหน้าบางส่วน; 39.7, 39.8–39.10 ผ่านแล้ว)*
-   - `[ ]` 39.5: ประเภทรายการที่ไม่รู้จักถูกนับเป็น BUY *(รอตรวจยืนยันครบทุก path)*
-   - `[ ]` 39.6: ค่าลับของ harvester อยู่ใน argv *(รอตรวจยืนยันครบทุก path)*
+3. **[x] 39.3 (Critical) รายการ SELL คิดค่าธรรมเนียมผิดทิศ** *(แก้ครบทั้ง backend/harvester/CSV/Review queue + Golden Rule + `TransactionModal.tsx` single & batch `computeTotalAmount` + migration `sell_net_proceeds_v1`; หมายเหตุก่อน deploy: ตรวจแถว `SELL` กำกวม `stored_total == units*price` ที่มี `fee > 0` จาก warning log และสำรอง `portfolio.db` บน homelab ก่อน deploy)*
+4. **[x] 39.4 (Critical) รายการซ้ำถูกทิ้งเงียบๆ แต่ขึ้นว่าบันทึกสำเร็จ** *(แก้ 409 + กล่องยืนยันรายการซ้ำเหลือกล่องเดียวเหนือปุ่มบันทึกแล้ว)*
+5. **[x] 39.5–39.11 (High)** *(ครบทุกข้อแล้ว)*
+   - `[x]` 39.5: ประเภทรายการที่ไม่รู้จักถูกนับเป็น BUY *(ใช้ `TransactionType::try_from_str` และ `transaction_types.json` ครบทุก path)*
+   - `[x]` 39.6: ค่าลับของ harvester อยู่ใน argv *(ยืนยันครบทั้ง 3 จุดใน `handlers.rs` ใช้ `.env()` เท่านั้น พร้อมเทสตรวจ)*
    - `[x]` 39.7: Email Sync & Cache (`processed_emails`/`processed_attachments` composite PK `(user_id, key)` + backfill เฉพาะ single-user ใน Phase A)
    - `[x]` 39.8: วันที่ UTC ก่อน 07:00 น. (ใช้ `todayLocalISO()` แล้ว)
    - `[x]` 39.9: เพดาน Thai ESGX แยก
    - `[x]` 39.10: เพดาน PVD 15%
-   - `[ ]` 39.11: `update_transaction` ชน UNIQUE *(รอตรวจยืนยัน)*
+   - `[x]` 39.11: `update_transaction` ชน UNIQUE *(`resolve_project_id` + ตอบ 409 CONFLICT พร้อมเทสแล้ว)*
 6. **[ ] 39.12 (Rule) การคำนวณภาษีใช้ `f64`** *(ย้ายตัวคำนวณขั้นภาษีแล้ว แต่ struct และ API ยังเป็น `f64` 192 จุด — Phase C)*
 
 ### Slice 40: UI/UX & Accessibility Overhaul (จาก Full-Project UI/UX Review 2026-12-06 — รายละเอียดใน [tasks/todo.md](file:///d:/git/fund-portfolio/tasks/todo.md))
@@ -228,7 +227,7 @@ flowchart TD
 2. **[ ] B. Navigation (40.9–40.11)** *(40.9 hash route ครบแล้ว; 40.10–40.11 รอตรวจยืนยัน)*
 3. **[x] C. แต่ละหน้า (40.12–40.14)**
    - **Done:** เลือกไว้เฉพาะ `EXACT`, ตัดตัวเลือกดึง 20,000 แถวใน Fund Explorer, แบ่งหน้าละ 100 รายการในหน้าประวัติ
-4. **[ ] D. หน้าภาษีเงินเดือน (40.15–40.24)** *(รองรับ Drag & drop, `type="month"`, คำนวณปีภาษีปัจจุบัน, `scrollIntoView` แล้ว; ยังติดบั๊ก stale closure `loadAll` ใน `PayrollTaxPage.tsx` — Phase B)*
+4. **[ ] D. หน้าภาษีเงินเดือน (40.15–40.24)** *(รองรับ Drag & drop, `type="month"`, คำนวณปีภาษีปัจจุบัน, `scrollIntoView`, และแก้ stale closure `loadAll` ใน `PayrollTaxPage.tsx` แล้ว; ยังเหลือข้อ 40.16–40.24)*
 
 ### ต่อยอดหลัง Slice 37–40
 1. **[ ] Slice 41 (Next Priority before Phase 3): Explicit `entry_origin` (`STATEMENT` / `MANUAL`) & `amount_basis` (`NET` / `GROSS` / `UNKNOWN`) Schema**

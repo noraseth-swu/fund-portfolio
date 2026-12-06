@@ -71,6 +71,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         tracing::info!("[i] Sentry Error Monitoring is disabled (SENTRY_DSN not set).");
     }
 
+    // 0. Validate Auth config fail-fast before starting HTTP server
+    if let Err(e) = crate::api::auth::validate_auth_startup_config() {
+        tracing::error!("[✗] Auth configuration error: {}", e);
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, e).into());
+    }
+
     // 1. Initialise SQLite Database (WAL mode)
     let db_url = env::var("DATABASE_URL").unwrap_or_else(|_| "sqlite:portfolio.db".to_string());
     tracing::info!("[+] Initializing SQLite Database ({db_url}) with WAL Mode...");
