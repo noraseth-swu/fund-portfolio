@@ -357,7 +357,9 @@ export const Pnd90FormSection: React.FC<Pnd90FormSectionProps> = ({
                   <tr
                     key={b.min_income}
                     className={`border-b border-slate-100 dark:border-slate-800/60 last:border-0 ${
-                      b.taxable_in_bracket > 0 ? 'bg-indigo-50/40 dark:bg-indigo-950/20 font-semibold' : 'text-slate-400'
+                      b.taxable_in_bracket > 0
+                        ? 'bg-indigo-50/70 dark:bg-indigo-950/30 text-slate-900 dark:text-slate-100 font-semibold'
+                        : 'text-slate-500 dark:text-slate-400'
                     }`}
                   >
                     <td className="p-2 font-mono">
