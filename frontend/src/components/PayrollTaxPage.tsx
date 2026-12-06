@@ -99,10 +99,12 @@ export const PayrollTaxPage: React.FC<Props> = ({ isPrivacyMode = false, onBack 
   // Allowances editor toggle
   const [showAllowancesEditor, setShowAllowancesEditor] = useState(false);
   const [savingProfile, setSavingProfile] = useState(false);
+  const [copyingPrevYear, setCopyingPrevYear] = useState(false);
 
   // What-If Simulator & Full-Year Forecast
   const [extraRmf, setExtraRmf] = useState<number>(0);
   const [extraThaiEsg, setExtraThaiEsg] = useState<number>(0);
+  const [extraOtherDeduction, setExtraOtherDeduction] = useState<number>(0);
   const [forecastEnabled, setForecastEnabled] = useState<boolean>(true);
   const [expectedBonus, setExpectedBonus] = useState<number>(0);
 
@@ -248,12 +250,150 @@ export const PayrollTaxPage: React.FC<Props> = ({ isPrivacyMode = false, onBack 
     }
   };
 
+  const handleCopyPrevYear = async () => {
+    if (!profileDraft) return;
+    setCopyingPrevYear(true);
+    try {
+      const prevYear = taxYear - 1;
+      const prevSummary = await getTaxSummary(prevYear);
+      const prev = prevSummary.profile;
+      const hasAnyPrevData =
+        prev.spouse_allowance > 0 ||
+        prev.child_allowance > 0 ||
+        prev.parent_allowance > 0 ||
+        prev.disabled_allowance > 0 ||
+        prev.life_insurance > 0 ||
+        prev.health_insurance > 0 ||
+        prev.home_loan_interest > 0 ||
+        prev.pension_insurance > 0 ||
+        prev.parent_health_insurance > 0 ||
+        prev.income_40_2 > 0;
+
+      if (!hasAnyPrevData) {
+        toast.info(t('pnd90CopyPrevYearEmpty', { year: prevYear }));
+        return;
+      }
+
+      const rules = summary?.rules;
+      setProfileDraft({
+        ...profileDraft,
+        income_40_2: prev.income_40_2,
+        tax_withheld_40_2: prev.tax_withheld_40_2,
+        personal_allowance: prev.personal_allowance,
+        spouse_allowance: prev.spouse_allowance,
+        child_allowance: prev.child_allowance,
+        parent_allowance: prev.parent_allowance,
+        disabled_allowance: prev.disabled_allowance,
+        parent_health_insurance: prev.parent_health_insurance,
+        life_insurance: prev.life_insurance,
+        health_insurance: prev.health_insurance,
+        pension_insurance: prev.pension_insurance,
+        home_loan_interest: prev.home_loan_interest,
+        political_party_donation: prev.political_party_donation,
+        nsf_contribution: prev.nsf_contribution,
+        pregnancy_childbirth: prev.pregnancy_childbirth,
+        social_enterprise: prev.social_enterprise,
+        donation_general: prev.donation_general,
+        donation_education_2x: prev.donation_education_2x,
+        other_deduction: prev.other_deduction,
+        // กรองมาตรการชั่วคราวตาม TaxYearRules ของปีปัจจุบัน
+        easy_e_receipt: rules && !rules.easy_e_receipt_enabled ? 0 : prev.easy_e_receipt,
+        domestic_travel_allowance:
+          rules && !rules.domestic_travel_enabled ? 0 : prev.domestic_travel_allowance,
+        thai_esgx: rules && !rules.thai_esgx_enabled ? 0 : prev.thai_esgx,
+        home_construction: rules && !rules.home_construction_enabled ? 0 : prev.home_construction,
+        art_purchase: rules && !rules.art_purchase_enabled ? 0 : prev.art_purchase,
+      });
+      toast.success(t('pnd90CopyPrevYearSuccess', { year: prevYear }));
+    } catch (err: any) {
+      toast.error(err.message || 'Failed to load previous year allowances');
+    } finally {
+      setCopyingPrevYear(false);
+    }
+  };
+
+  // Allowance Utilization & Maxed Checklist (Live from profileDraft + portfolio + rules)
+  const allowanceChecklist = useMemo(() => {
+    if (!summary || !profileDraft) return [];
+    const rules = summary.rules;
+    const totalIncome =
+      summary.payroll_totals.total_income_40_1 + Math.max(0, profileDraft.income_40_2);
+    const pensionMax = Math.min(totalIncome * 0.15, 200_000, summary.quotas.retirement_bucket_remaining + profileDraft.pension_insurance);
+
+    const items: Array<{ key: string; label: string; used: number; max: number }> = [
+      {
+        key: 'rmf',
+        label: 'RMF (10)',
+        used: summary.quotas.rmf_used,
+        max: summary.quotas.rmf_max_quota,
+      },
+      {
+        key: 'thaiesg',
+        label: 'Thai ESG (18)',
+        used: summary.quotas.thai_esg_used,
+        max: summary.quotas.thai_esg_max_quota,
+      },
+      {
+        key: 'life_health',
+        label: `${t('payrollLifeInsurance')} + ${t('payrollHealthInsurance')} (7.1+7.2)`,
+        used: Math.min(
+          profileDraft.life_insurance + Math.min(profileDraft.health_insurance, 25_000),
+          100_000
+        ),
+        max: 100_000,
+      },
+      {
+        key: 'pension',
+        label: `${t('payrollPensionInsurance')} (7.3)`,
+        used: profileDraft.pension_insurance,
+        max: Math.max(0, Math.round(pensionMax)),
+      },
+      {
+        key: 'home_interest',
+        label: `${t('payrollHomeLoanInterest')} (11)`,
+        used: profileDraft.home_loan_interest,
+        max: 100_000,
+      },
+      {
+        key: 'parent_health',
+        label: `${t('payrollParentHealthInsurance')} (6)`,
+        used: profileDraft.parent_health_insurance,
+        max: 15_000,
+      },
+      {
+        key: 'political',
+        label: `${t('payrollPoliticalParty')} (15)`,
+        used: profileDraft.political_party_donation,
+        max: 10_000,
+      },
+    ];
+
+    if (rules?.easy_e_receipt_enabled) {
+      items.push({
+        key: 'easy_e_receipt',
+        label: `${t('payrollEasyEReceipt')} (17)`,
+        used: profileDraft.easy_e_receipt,
+        max: rules.easy_e_receipt_max,
+      });
+    }
+    if (rules?.art_purchase_enabled) {
+      items.push({
+        key: 'art_purchase',
+        label: t('payrollArtPurchase'),
+        used: profileDraft.art_purchase,
+        max: rules.art_purchase_max,
+      });
+    }
+    return items;
+  }, [summary, profileDraft, t]);
+
   // Live What-If Optimizer Calculation
   const whatIf = useMemo(() => {
     if (!summary) return null;
     const clampedRmf = Math.min(Math.max(0, extraRmf), summary.quotas.rmf_remaining);
     const clampedEsg = Math.min(Math.max(0, extraThaiEsg), summary.quotas.thai_esg_remaining);
-    const extraTotal = clampedRmf + clampedEsg;
+    const extraOther = Math.max(0, extraOtherDeduction);
+    const extraTotal = clampedRmf + clampedEsg + extraOther;
 
     const newNetTaxable = Math.max(0, summary.with_portfolio.net_taxable_income - extraTotal);
     const { tax, marginalRate } = computeProgressiveThaiTax(newNetTaxable);
@@ -264,13 +404,14 @@ export const PayrollTaxPage: React.FC<Props> = ({ isPrivacyMode = false, onBack 
     return {
       clampedRmf,
       clampedEsg,
+      extraOther,
       newNetTaxable,
       marginalRate,
       finalTaxPayable,
       taxSavedVsBaseline,
       netDueOrRefund,
     };
-  }, [summary, extraRmf, extraThaiEsg]);
+  }, [summary, extraRmf, extraThaiEsg, extraOtherDeduction]);
 
   return (
     <div className="space-y-6 animate-fade-in pb-16">
@@ -721,9 +862,52 @@ export const PayrollTaxPage: React.FC<Props> = ({ isPrivacyMode = false, onBack 
               </div>
             </div>
 
+            {/* Current Allowance Utilization Checklist (Maxed vs Remaining) */}
+            {allowanceChecklist.length > 0 && (
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3.5 space-y-2">
+                <div className="text-xs font-bold text-slate-800 dark:text-slate-200">
+                  {t('payrollQuotaChecklistTitle')}
+                </div>
+                <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
+                  {allowanceChecklist.map((item) => {
+                    const remaining = Math.max(0, item.max - item.used);
+                    const isMaxed = item.max > 0 && remaining <= 0.01;
+                    const pct = item.max > 0 ? Math.min(100, Math.round((item.used / item.max) * 100)) : 0;
+                    return (
+                      <div key={item.key} className="text-[11px] space-y-0.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-slate-700 dark:text-slate-300 truncate">{item.label}</span>
+                          <div className="flex items-center gap-1.5 shrink-0 font-mono">
+                            <span className="text-slate-500">
+                              {fmtMoney(item.used)} / {fmtMoney(item.max)}
+                            </span>
+                            {isMaxed ? (
+                              <span className="px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 text-[9px] font-bold">
+                                {t('payrollQuotaMaxed')}
+                              </span>
+                            ) : (
+                              <span className="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 text-[9px] font-bold">
+                                {t('payrollQuotaRemainingLabel', { amt: fmtMoney(remaining) })}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                        <div className="w-full h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                          <div
+                            className={`h-full rounded-full ${isMaxed ? 'bg-emerald-500' : 'bg-indigo-500'}`}
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
             {/* Interactive What-If Inputs */}
             <div className="space-y-3 p-4 rounded-xl border border-emerald-200 dark:border-emerald-800/50 bg-emerald-50/40 dark:bg-emerald-950/15">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
                 <label className="block">
                   <span className="font-semibold text-slate-700 dark:text-slate-300 block mb-1">
                     {t('payrollWhatIfRmf')}
@@ -748,6 +932,19 @@ export const PayrollTaxPage: React.FC<Props> = ({ isPrivacyMode = false, onBack 
                     max={summary.quotas.thai_esg_remaining}
                     onChange={setExtraThaiEsg}
                     ariaLabel={t('payrollWhatIfThaiEsg')}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-xs text-right"
+                  />
+                </label>
+
+                <label className="block">
+                  <span className="font-semibold text-slate-700 dark:text-slate-300 block mb-1 truncate">
+                    {t('payrollWhatIfOther')}
+                  </span>
+                  <CommaNumberInput
+                    value={extraOtherDeduction}
+                    min={0}
+                    onChange={setExtraOtherDeduction}
+                    ariaLabel={t('payrollWhatIfOther')}
                     className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-xs text-right"
                   />
                 </label>
@@ -784,6 +981,8 @@ export const PayrollTaxPage: React.FC<Props> = ({ isPrivacyMode = false, onBack 
           onProfileChange={setProfileDraft}
           onSaveProfile={() => handleSaveProfile()}
           savingProfile={savingProfile}
+          onCopyPrevYear={handleCopyPrevYear}
+          copyingPrevYear={copyingPrevYear}
           fmtMoney={fmtMoney}
         />
       )}

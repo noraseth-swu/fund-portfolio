@@ -1,5 +1,5 @@
 import React, { useMemo } from 'react';
-import { FileSpreadsheet, Save } from 'lucide-react';
+import { FileSpreadsheet, Save, Copy } from 'lucide-react';
 import type { TaxProfile, TaxSummaryResponse } from '../lib/api';
 import { useI18n } from '../lib/i18n';
 import { computeLiveThaiPit } from '../lib/thaiPit';
@@ -11,6 +11,8 @@ interface Pnd90FormSectionProps {
   onProfileChange: (next: TaxProfile) => void;
   onSaveProfile: () => void;
   savingProfile: boolean;
+  onCopyPrevYear?: () => void;
+  copyingPrevYear?: boolean;
   fmtMoney: (val: number) => string;
 }
 
@@ -20,6 +22,8 @@ export const Pnd90FormSection: React.FC<Pnd90FormSectionProps> = ({
   onProfileChange,
   onSaveProfile,
   savingProfile,
+  onCopyPrevYear,
+  copyingPrevYear = false,
   fmtMoney,
 }) => {
   const { t } = useI18n();
@@ -48,15 +52,28 @@ export const Pnd90FormSection: React.FC<Pnd90FormSectionProps> = ({
           <FileSpreadsheet className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
           <span>{t('pnd90FormTitle')}</span>
         </h2>
-        <button
-          type="button"
-          disabled={savingProfile}
-          onClick={onSaveProfile}
-          className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 transition cursor-pointer shadow-sm"
-        >
-          <Save className="w-3.5 h-3.5" />
-          <span>{t('payrollSaveProfileBtn')}</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {onCopyPrevYear && (
+            <button
+              type="button"
+              disabled={copyingPrevYear}
+              onClick={onCopyPrevYear}
+              className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-50 text-slate-700 dark:text-slate-200 text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer"
+            >
+              <Copy className="w-3.5 h-3.5" />
+              <span>{t('pnd90CopyPrevYearBtn', { year: summary.tax_year - 1 })}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            disabled={savingProfile}
+            onClick={onSaveProfile}
+            className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 transition cursor-pointer shadow-sm"
+          >
+            <Save className="w-3.5 h-3.5" />
+            <span>{t('payrollSaveProfileBtn')}</span>
+          </button>
+        </div>
       </div>
 
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
