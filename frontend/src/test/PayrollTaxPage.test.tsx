@@ -166,11 +166,11 @@ describe('PayrollTaxPage & Thai PIT Engine', () => {
     expect(screen.getByText('70,000.00')).toBeInTheDocument();
 
     // What-If Simulator input accepts comma-formatted numbers and formats on blur
-    const inputs = screen.getAllByRole('textbox');
-    fireEvent.focus(inputs[1]);
-    fireEvent.change(inputs[1], { target: { value: '100,000' } });
-    fireEvent.blur(inputs[1]);
-    expect((inputs[1] as HTMLInputElement).value).toBe('100,000');
+    const rmfInput = screen.getByLabelText(/Simulate Extra RMF|จำลองซื้อ RMF เพิ่ม/) as HTMLInputElement;
+    fireEvent.focus(rmfInput);
+    fireEvent.change(rmfInput, { target: { value: '100,000' } });
+    fireEvent.blur(rmfInput);
+    expect(rmfInput.value).toBe('100,000');
     await waitFor(() => {
       expect(api.getPayrollRecords).toHaveBeenCalled();
     });

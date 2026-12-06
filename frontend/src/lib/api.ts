@@ -1053,6 +1053,12 @@ export interface TaxProfile {
   donation_general: number;
   donation_education_2x: number;
   other_deduction: number;
+  nsf_contribution: number;
+  pregnancy_childbirth: number;
+  social_enterprise: number;
+  thai_esgx: number;
+  home_construction: number;
+  art_purchase: number;
   annualize_projection: boolean;
 }
 
@@ -1072,9 +1078,13 @@ export interface TaxCalculationResult {
   standard_expense_deduction: number;
   income_after_expense: number;
   pvd_allowance_up_to_10k: number;
+  sso_used?: number;
   personal_and_other_allowances: number;
   portfolio_tax_fund_deduction: number;
   total_allowances: number;
+  income_before_donation?: number;
+  donation_edu_2x_used?: number;
+  donation_general_used?: number;
   donation_deduction: number;
   net_taxable_income: number;
   marginal_rate_percent: number;

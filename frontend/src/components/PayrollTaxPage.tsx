@@ -31,6 +31,8 @@ import { useI18n } from '../lib/i18n';
 import { useToast } from '../lib/toast';
 import * as Sentry from '@sentry/react';
 import { PasswordPromptCard } from './import/PasswordPromptCard';
+import { CommaNumberInput } from './CommaNumberInput';
+import { Pnd90FormSection } from './Pnd90FormSection';
 
 interface Props {
   isPrivacyMode?: boolean;
@@ -773,6 +775,18 @@ export const PayrollTaxPage: React.FC<Props> = ({ isPrivacyMode = false, onBack 
           </div>
         </div>
       )}
+
+      {/* Official P.N.D.90/91 Complete Worksheet */}
+      {summary && profileDraft && (
+        <Pnd90FormSection
+          summary={summary}
+          profileDraft={profileDraft}
+          onProfileChange={setProfileDraft}
+          onSaveProfile={() => handleSaveProfile()}
+          savingProfile={savingProfile}
+          fmtMoney={fmtMoney}
+        />
+      )}
     </div>
   );
 };
@@ -844,47 +858,5 @@ const DraftEditorFields: React.FC<{
         </label>
       ))}
     </div>
-  );
-};
-
-const CommaNumberInput: React.FC<{
-  value: number;
-  onChange: (val: number) => void;
-  min?: number;
-  max?: number;
-  className?: string;
-  ariaLabel?: string;
-}> = ({ value, onChange, min, max, className, ariaLabel }) => {
-  const [editingText, setEditingText] = useState<string | null>(null);
-
-  const formatted = Number.isFinite(value)
-    ? value.toLocaleString('en-US', { maximumFractionDigits: 2 })
-    : '0';
-
-  return (
-    <input
-      type="text"
-      inputMode="decimal"
-      aria-label={ariaLabel}
-      value={editingText !== null ? editingText : formatted}
-      onFocus={() => setEditingText(value === 0 ? '' : String(value))}
-      onBlur={() => setEditingText(null)}
-      onChange={(e) => {
-        const raw = e.target.value.replace(/,/g, '');
-        if (raw === '' || raw === '.') {
-          setEditingText(e.target.value);
-          onChange(0);
-          return;
-        }
-        if (!/^\d*\.?\d*$/.test(raw)) return;
-        setEditingText(e.target.value);
-        let num = Number(raw);
-        if (!Number.isFinite(num)) num = 0;
-        if (typeof min === 'number') num = Math.max(min, num);
-        if (typeof max === 'number') num = Math.min(max, num);
-        onChange(num);
-      }}
-      className={className}
-    />
   );
 };

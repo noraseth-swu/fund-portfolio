@@ -131,6 +131,12 @@ pub struct TaxProfile {
     pub donation_general: f64,
     pub donation_education_2x: f64,
     pub other_deduction: f64,
+    pub nsf_contribution: f64,
+    pub pregnancy_childbirth: f64,
+    pub social_enterprise: f64,
+    pub thai_esgx: f64,
+    pub home_construction: f64,
+    pub art_purchase: f64,
     pub annualize_projection: bool,
 }
 
@@ -157,6 +163,12 @@ impl TaxProfile {
             donation_general: 0.0,
             donation_education_2x: 0.0,
             other_deduction: 0.0,
+            nsf_contribution: 0.0,
+            pregnancy_childbirth: 0.0,
+            social_enterprise: 0.0,
+            thai_esgx: 0.0,
+            home_construction: 0.0,
+            art_purchase: 0.0,
             annualize_projection: false,
         }
     }
@@ -182,6 +194,18 @@ pub struct UpdateTaxProfileRequest {
     pub donation_general: f64,
     pub donation_education_2x: f64,
     pub other_deduction: f64,
+    #[serde(default)]
+    pub nsf_contribution: f64,
+    #[serde(default)]
+    pub pregnancy_childbirth: f64,
+    #[serde(default)]
+    pub social_enterprise: f64,
+    #[serde(default)]
+    pub thai_esgx: f64,
+    #[serde(default)]
+    pub home_construction: f64,
+    #[serde(default)]
+    pub art_purchase: f64,
     pub annualize_projection: bool,
 }
 
@@ -210,9 +234,13 @@ pub struct TaxCalculationResult {
     pub standard_expense_deduction: f64,
     pub income_after_expense: f64,
     pub pvd_allowance_up_to_10k: f64,
+    pub sso_used: f64,
     pub personal_and_other_allowances: f64,
     pub portfolio_tax_fund_deduction: f64,
     pub total_allowances: f64,
+    pub income_before_donation: f64,
+    pub donation_edu_2x_used: f64,
+    pub donation_general_used: f64,
     pub donation_deduction: f64,
     pub net_taxable_income: f64,
     pub marginal_rate_percent: f64,
@@ -399,10 +427,24 @@ pub fn calculate_thai_pit(
             .min((remaining_after_pvd - rmf_used - ssf_used).max(0.0)),
     );
     let pension_used = round2(profile.pension_insurance.max(0.0).min(pension_max));
+    let nsf_used = round2(
+        profile
+            .nsf_contribution
+            .max(0.0)
+            .min(30_000.0)
+            .min((remaining_after_pvd - rmf_used - ssf_used - pension_used).max(0.0)),
+    );
 
     // ThaiESG / ThaiESGX แยกวงเงินต่างหาก: สูงสุด 30% ของเงินได้พึงประเมิน และไม่เกิน 300,000 บาท
     let thai_esg_max_quota = round2(thirty_pct_income.min(300_000.0));
-    let thai_esg_used = round2(portfolio.thai_esg_amount.max(0.0).min(thai_esg_max_quota));
+    let thai_esg_used = round2(
+        (portfolio.thai_esg_amount.max(0.0) + profile.thai_esgx.max(0.0)).min(thai_esg_max_quota),
+    );
+
+    let pregnancy = profile.pregnancy_childbirth.max(0.0).min(60_000.0);
+    let social_ent = profile.social_enterprise.max(0.0).min(100_000.0);
+    let home_build = profile.home_construction.max(0.0).min(100_000.0);
+    let art_buy = profile.art_purchase.max(0.0).min(100_000.0);
 
     let personal_and_other = round2(
         personal
@@ -413,9 +455,14 @@ pub fn calculate_thai_pit(
             + parent_health
             + life_plus_health
             + sso
+            + nsf_used
             + home_interest
+            + pregnancy
             + political_party
+            + social_ent
             + easy_e_receipt
+            + home_build
+            + art_buy
             + domestic_travel
             + pension_used
             + profile.other_deduction.max(0.0),
@@ -448,7 +495,7 @@ pub fn calculate_thai_pit(
         round2(totals.tax_withheld.max(0.0) + profile.tax_withheld_40_2.max(0.0));
     let net_tax_due_or_refund = round2(tax_payable - total_tax_withheld);
 
-    let retirement_used = round2(pvd_total + rmf_used + ssf_used + pension_used);
+    let retirement_used = round2(pvd_total + rmf_used + ssf_used + pension_used + nsf_used);
     let quotas = TaxQuotaSummary {
         rmf_max_quota,
         rmf_used,
@@ -469,9 +516,13 @@ pub fn calculate_thai_pit(
         standard_expense_deduction: standard_expense,
         income_after_expense,
         pvd_allowance_up_to_10k: round2(pvd_under_10k),
+        sso_used: round2(sso),
         personal_and_other_allowances: personal_and_other,
         portfolio_tax_fund_deduction: portfolio_fund_deduction,
         total_allowances,
+        income_before_donation: round2(before_donation),
+        donation_edu_2x_used: edu_2x,
+        donation_general_used: gen_don,
         donation_deduction,
         net_taxable_income,
         marginal_rate_percent: marginal_rate,
@@ -543,7 +594,8 @@ async fn load_or_default_tax_profile(
                parent_health_insurance, life_insurance, health_insurance, pension_insurance,
                home_loan_interest, political_party_donation, easy_e_receipt,
                domestic_travel_allowance, donation_general, donation_education_2x,
-               other_deduction, annualize_projection
+               other_deduction, nsf_contribution, pregnancy_childbirth, social_enterprise,
+               thai_esgx, home_construction, art_purchase, annualize_projection
         FROM tax_profiles
         WHERE user_id = ?1 AND tax_year = ?2
         LIMIT 1
@@ -578,6 +630,12 @@ async fn load_or_default_tax_profile(
                 donation_general: r.get("donation_general"),
                 donation_education_2x: r.get("donation_education_2x"),
                 other_deduction: r.get("other_deduction"),
+                nsf_contribution: r.get("nsf_contribution"),
+                pregnancy_childbirth: r.get("pregnancy_childbirth"),
+                social_enterprise: r.get("social_enterprise"),
+                thai_esgx: r.get("thai_esgx"),
+                home_construction: r.get("home_construction"),
+                art_purchase: r.get("art_purchase"),
                 annualize_projection: ann != 0,
             }
         }
@@ -740,8 +798,7 @@ Return ONLY valid JSON matching:
         ));
     }
 
-    let model =
-        std::env::var("GEMINI_MODEL").unwrap_or_else(|_| "gemini-flash-latest".to_string());
+    let model = std::env::var("GEMINI_MODEL").unwrap_or_else(|_| "gemini-flash-latest".to_string());
     let url = format!(
         "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent",
         model
@@ -943,8 +1000,9 @@ pub async fn update_tax_profile(
             parent_health_insurance, life_insurance, health_insurance, pension_insurance,
             home_loan_interest, political_party_donation, easy_e_receipt,
             domestic_travel_allowance, donation_general, donation_education_2x,
-            other_deduction, annualize_projection, updated_at
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, CURRENT_TIMESTAMP)
+            other_deduction, nsf_contribution, pregnancy_childbirth, social_enterprise,
+            thai_esgx, home_construction, art_purchase, annualize_projection, updated_at
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, CURRENT_TIMESTAMP)
         ON CONFLICT(user_id, tax_year) DO UPDATE SET
             income_40_2 = excluded.income_40_2,
             tax_withheld_40_2 = excluded.tax_withheld_40_2,
@@ -964,6 +1022,12 @@ pub async fn update_tax_profile(
             donation_general = excluded.donation_general,
             donation_education_2x = excluded.donation_education_2x,
             other_deduction = excluded.other_deduction,
+            nsf_contribution = excluded.nsf_contribution,
+            pregnancy_childbirth = excluded.pregnancy_childbirth,
+            social_enterprise = excluded.social_enterprise,
+            thai_esgx = excluded.thai_esgx,
+            home_construction = excluded.home_construction,
+            art_purchase = excluded.art_purchase,
             annualize_projection = excluded.annualize_projection,
             updated_at = CURRENT_TIMESTAMP
         "#,
@@ -989,6 +1053,12 @@ pub async fn update_tax_profile(
     .bind(payload.donation_general)
     .bind(payload.donation_education_2x)
     .bind(payload.other_deduction)
+    .bind(payload.nsf_contribution)
+    .bind(payload.pregnancy_childbirth)
+    .bind(payload.social_enterprise)
+    .bind(payload.thai_esgx)
+    .bind(payload.home_construction)
+    .bind(payload.art_purchase)
     .bind(ann_int)
     .execute(&state.pool)
     .await

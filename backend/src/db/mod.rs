@@ -512,6 +512,12 @@ async fn create_tables(pool: &DbPool) -> Result<(), Box<dyn std::error::Error + 
             donation_general REAL NOT NULL DEFAULT 0,
             donation_education_2x REAL NOT NULL DEFAULT 0,
             other_deduction REAL NOT NULL DEFAULT 0,
+            nsf_contribution REAL NOT NULL DEFAULT 0,
+            pregnancy_childbirth REAL NOT NULL DEFAULT 0,
+            social_enterprise REAL NOT NULL DEFAULT 0,
+            thai_esgx REAL NOT NULL DEFAULT 0,
+            home_construction REAL NOT NULL DEFAULT 0,
+            art_purchase REAL NOT NULL DEFAULT 0,
             annualize_projection INTEGER NOT NULL DEFAULT 0,
             updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
             UNIQUE(user_id, tax_year)
@@ -527,6 +533,18 @@ async fn create_tables(pool: &DbPool) -> Result<(), Box<dyn std::error::Error + 
     )
     .execute(pool)
     .await;
+
+    // Migration: เพิ่มคอลัมน์ลดหย่อน ภ.ง.ด.90 เพิ่มเติมใน tax_profiles (idempotent)
+    for sql in [
+        "ALTER TABLE tax_profiles ADD COLUMN nsf_contribution REAL NOT NULL DEFAULT 0",
+        "ALTER TABLE tax_profiles ADD COLUMN pregnancy_childbirth REAL NOT NULL DEFAULT 0",
+        "ALTER TABLE tax_profiles ADD COLUMN social_enterprise REAL NOT NULL DEFAULT 0",
+        "ALTER TABLE tax_profiles ADD COLUMN thai_esgx REAL NOT NULL DEFAULT 0",
+        "ALTER TABLE tax_profiles ADD COLUMN home_construction REAL NOT NULL DEFAULT 0",
+        "ALTER TABLE tax_profiles ADD COLUMN art_purchase REAL NOT NULL DEFAULT 0",
+    ] {
+        let _ = sqlx::query(sql).execute(pool).await;
+    }
 
     // Migration: แก้ไขการ map ชื่อย่อกองทุน TTB จาก ES-GF -> ES-GF-A และ TSF -> TSF-A
     let _ = sqlx::query(
