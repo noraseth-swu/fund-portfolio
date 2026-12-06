@@ -1,3 +1,5 @@
+import { computeTotalAmount } from '../../lib/transactionMath';
+
 export interface ParsedRow {
   date: string;
   platform: string;
@@ -35,8 +37,9 @@ export function getRowAmount(r: ParsedRow): number {
   }
   const u = parseFloat(r.units);
   const p = parseFloat(r.unitPrice);
+  const f = parseFloat(r.fee) || 0;
   if (!isNaN(u) && !isNaN(p) && u > 0 && p > 0) {
-    return Math.round(u * p * 100) / 100;
+    return Math.round(computeTotalAmount(r.type, u, p, f) * 100) / 100;
   }
   return 0;
 }

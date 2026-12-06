@@ -597,4 +597,258 @@
   - สร้าง `FundDetailModal.tsx` (กราฟ NAV + Total Return toggle, Share Classes, Master Fund Peers, Dividends & Fees, Factsheet PDF, และปุ่ม `+ Buy` pre-fill `TransactionModal`)
   - ครบ TH/EN 100% ผ่าน Repo-wide Thai Guard + component tests
 
+---
+
+## Slice 38: Payroll Tax Ledger Integrity Fixes (จาก Code Review commit `4034d81`, 2026-12-06)
+
+> พบจากการรีวิวตารางบัญชีเงินเดือนใน `frontend/src/components/PayrollTaxPage.tsx` ทั้ง 3 ข้อเป็นบั๊กเดิม (pre-existing) ไม่ได้เกิดจาก commit `4034d81` ซึ่งเปลี่ยนแค่สีตัวอักษร
+
+- [x] **Task 38.1: แก้เดือน (pay_month) ในแถวที่มีอยู่แล้วได้แถวซ้ำ → ภาษีทั้งปีถูกนับซ้ำ** (Priority: High)
+  - **Issue:** ปุ่ม Edit (`PayrollTaxPage.tsx:761`) ส่ง draft ที่ไม่มี `id` ให้ `handleSaveDraft` ส่วน backend upsert ด้วย `ON CONFLICT(user_id, pay_month)` (`backend/src/api/payroll_tax.rs:1026`) เมื่อเปลี่ยนเดือนจึงได้แถวใหม่ ส่วนแถวเดือนเดิมยังอยู่
+  - **ตัวอย่าง:** แถว `2026-03` → Edit → เปลี่ยนเป็น `2026-04` → Save → มีทั้ง `2026-03` และ `2026-04` ในยอดเดียวกัน รายได้และภาษีหัก ณ ที่จ่ายรวมทั้งปีเกินจริง
+  - **Solution:** เก็บ `id` และ `pay_month` เดิมไว้ใน draft ตอนกด Edit แล้วเลือกทางใดทางหนึ่ง:
+    - (แนะนำ) เพิ่ม endpoint `PUT /api/payroll/records/:id` ที่อัปเดตตาม `id` และคืน 409 ถ้าเดือนใหม่ชนกับแถวอื่นที่มีอยู่
+    - หรือฝั่ง frontend: ถ้าเดือนเปลี่ยน ให้ลบแถวเดิมหลังบันทึกแถวใหม่สำเร็จ
+  - **Verification:** เพิ่มเทส Rust สำหรับการอัปเดตตาม `id` / กรณีเดือนชน และเทส Vitest ว่าแก้เดือนแล้วจำนวนแถวไม่เพิ่ม
+
+- [x] **Task 38.2: ปุ่มลบรายการเงินเดือนลบถาวรทันทีโดยไม่ยืนยัน** (Priority: Medium)
+  - **Issue:** ปุ่มถังขยะ (`PayrollTaxPage.tsx:786`, `onClick={() => handleDeleteRecord(r.id)}`) อยู่ติดกับปุ่ม Edit กดพลาดครั้งเดียวข้อมูลเดือนนั้นหายทันทีและกู้คืนไม่ได้
+  - **Solution:** ใช้ Confirm Modal ที่มีอยู่แล้วในระบบ (Global Toast & Confirm Modals จาก Slice 24) ก่อนเรียก `deletePayrollRecord` พร้อมข้อความ TH/EN ใน `frontend/src/lib/i18n.tsx`
+  - **Verification:** เทส Vitest ว่ากดลบแล้ว `deletePayrollRecord` ยังไม่ถูกเรียกจนกว่าจะกดยืนยัน
+
+- [x] **Task 38.3: แก้ไขแถวที่มาจาก slip PDF แล้ว `source_type` กลายเป็น `MANUAL`** (Priority: Low)
+  - **Issue:** การบันทึกจาก inline editor ส่ง `sourceType: 'MANUAL'` ตายตัว (`PayrollTaxPage.tsx:705`) ข้อมูลว่าแถวนั้นมาจาก PDF จึงหายไป
+  - **Solution:** เก็บ `source_type` เดิมไว้ใน draft ตอนกด Edit แล้วส่งค่านั้นตอนบันทึก (ใช้ `MANUAL` เฉพาะแถวที่สร้างใหม่ด้วยมือ)
+  - **Verification:** เทส Vitest ว่าแก้แถว PDF แล้ว payload ยังส่ง `source_type` เดิม
+
+- [x] **Checkpoint:** รันทั้ง `cargo test` และ `npm test -- --run` ผ่าน
+
+---
+
+## Slice 39: Security Hardening & Financial Calculation Correctness (จาก Full-Project Code Review, 2026-12-06)
+
+> ผลจาก `/code-review` ทั้ง project ทุกข้อยังไม่ได้ผ่านขั้นยืนยันซ้ำ ให้ reproduce ก่อนแก้ทุกครั้ง ลำดับ: 39.1 → 39.4 ก่อน เพราะ 39.1 เป็นช่องโหว่ที่เปิดอยู่บนอินเทอร์เน็ตผ่าน Cloudflare Tunnel
+
+### 🔴 Critical
+
+- [ ] **Task 39.1: Authentication bypass — สวมรอยผู้ใช้คนอื่นได้** (`backend/src/api/auth.rs:26`)
+  - **Issue:** backend เชื่อ header `X-User-Id` จาก client โดยตรง, Bearer JWT แค่ถอด base64 เอา `sub` โดยไม่ตรวจ signature/`exp`/`iss` และถ้าไม่มี header จะตกเป็น `default_user` ประกอบกับ server bind `0.0.0.0` และ CORS `Any` (`api/mod.rs:26`, `main.rs:142`)
+  - **ผลกระทบ:** `curl -H 'X-User-Id: user_abc' .../api/portfolio` หรือ JWT ปลอม → อ่าน/แก้/ลบพอร์ต ธุรกรรม และ settings (Gmail app password, วันเกิด, เลขบัตร 5 ตัวท้าย) ของผู้ใช้อื่นได้
+  - **Solution:** ตรวจ JWT ด้วย JWKS ของ Clerk (signature, `exp`, `iss`, `azp`) ตัด `X-User-Id` และ fallback `default_user` ออกใน production (เปิดเฉพาะเมื่อตั้ง env dev ชัดเจน) จำกัด CORS เป็น origin ของแอป
+  - **Interim:** เปิด Cloudflare Access บังหน้าโดเมนจนกว่าจะแก้เสร็จ
+  - **Verification:** เทส Rust: header `X-User-Id` อย่างเดียว → 401, JWT ลายเซ็นผิด → 401, JWT หมดอายุ → 401, ไม่มี header → 401
+
+- [x] **Task 39.2: หุ้นสหรัฐฯ ที่ ticker ขึ้นต้นด้วย M ถูกจัดเป็นกองทุน** (`backend/src/domain/engine.rs:59`)
+  - **Issue:** `is_stock_asset` มีเงื่อนไข `(!p_upper.starts_with('M') || p_upper == "MSFT")` ซึ่งตั้งไว้กัน proj_id ของ SEC แต่ตัด ticker จริง (META, MU, MA, MRVL) ทิ้งด้วย
+  - **ผลกระทบ:** META 1 หุ้น $600 ต้นทุน 20,400 บาท → ไม่มี `implied_fx` ใช้ราคา USD เป็น NAV บาท → มูลค่า 600 บาท P/L -97% และ asset_type เป็น FUND
+  - **Solution:** แยกด้วยรูปแบบ proj_id ของ SEC (เช่น `^M\d{4}_\d{4}$`) หรือเช็คว่ามีในตาราง funds แทนการดูตัวอักษรแรก
+  - **Verification:** unit test `is_stock_asset` กับ META, MU, MA, MSFT (true) และ proj_id SEC (false)
+
+- [ ] **Task 39.3: รายการขาย (SELL) คิดค่าธรรมเนียมผิดทิศ → Realized P/L สูงเกินจริง** (`frontend/src/components/TransactionModal.tsx:305`)
+  - **Issue:** ฟอร์มใช้สูตรฝั่งซื้อกับทุกประเภท (`total = units*price + fee`, `units = (amount - fee)/price`) แต่ `engine.rs:144` คิดยอดขายสุทธิเป็น `total_amount - fee` ค่าธรรมเนียมจึงหักล้างกันเอง
+  - **ผลกระทบ:** ขาย 100 หน่วย NAV 10 fee 50 ทุน 9 → ได้ Realized P/L +100 แทน +50
+  - **Solution:** ถ้า SELL ใช้ `total = units*price - fee` และ `units = (amount + fee)/price` และเขียนความหมายของ `total_amount` ให้ตรงกันทั้ง frontend และ engine (ตรวจ BatchTransactionTable ด้วย)
+  - **Phase A Note:** แก้ fallback/Golden Rule ฝั่ง backend (`handlers.rs`, `repository.rs`), `email_harvester.py`, CSV/Review queue, `transactionMath.ts` (clamp negative fee), และ `sell_net_proceeds_v1` (แปลงเฉพาะ `units*price + fee` โดยคง `:dup:` และตรวจ UNIQUE collision) แล้ว; **ยังค้าง:** (1) `TransactionModal.tsx:480` ยอดรวมในฟอร์ม SELL (Phase B), (2) ตรวจแถว `SELL` กำกวม (`stored_total == units*price` ที่มี `fee > 0`) ที่ migration ข้ามไว้จาก warning log, (3) **สำรอง `portfolio.db` บน homelab ก่อน deploy**
+  - **Verification:** Vitest สูตรคำนวณ SELL ทั้งสามทิศทาง + Rust test Realized P/L กรณีมีค่าธรรมเนียม + ทดสอบ `:dup:` และ Golden Rule ใน Review queue
+
+- [ ] **Task 39.4: รายการซ้ำถูกทิ้งเงียบๆ แต่ UI ขึ้นว่าบันทึกสำเร็จ** (`backend/src/api/handlers.rs:400`)
+  - **Issue:** `create_transaction` ตอบ 201 พร้อม `inserted:false` เมื่อ idempotency_key ชน (key = user, platform, fund, date, type, units, amount, note) แต่ `createTransaction` ใน `lib/api.ts` และ `TransactionModal.tsx:340` ไม่ดู `inserted`
+  - **ผลกระทบ:** DCA กองเดียวกัน 1,000 บาทสองครั้งในวันเดียว → ครั้งที่สองหาย พอร์ตขาด 1,000 บาท
+  - **Solution:** ตอบ 409 หรือให้ frontend เช็ค `inserted` แล้วถามผู้ใช้ว่า "พบรายการซ้ำ ต้องการบันทึกเพิ่มหรือไม่" (กรณียืนยันให้ใส่ตัวแยก เช่น sequence ลง key) และแก้ return type ของ `createTransaction` ให้ตรงกับ `{success, inserted, transaction}`
+  - **Verification:** Rust test สร้างรายการเหมือนกันสองครั้ง + Vitest ว่าแสดงข้อความรายการซ้ำ
+
+### 🟠 High
+
+- [ ] **Task 39.5: ประเภทรายการที่ไม่รู้จักถูกนับเป็น BUY** (`backend/src/domain/models.rs:67`)
+  - **Issue:** `TransactionType::from_str` คืน `Buy` เป็นค่า default และ `commit_pending_transactions` (`db/repository.rs` ~2190) ใส่ `trans_type` ดิบลงตารางโดยไม่ validate
+  - **ผลกระทบ:** Gemini/CSV ส่ง `REDEMPTION` หรือ `SWITCH OUT` → หน่วยและต้นทุนเพิ่มแทนที่จะลด
+  - **Solution:** ให้ `from_str` คืน `Result` แล้ว reject ค่าที่ไม่รู้จักทั้งตอนสร้าง/แก้ pending และตอน commit พร้อม map คำพ้อง (`REDEMPTION`, `RED`, `SWITCH OUT`, `SWO` → SELL; `SUBSCRIPTION`, `SWITCH IN`, `SWI` → BUY)
+
+- [ ] **Task 39.6: ค่าลับถูกส่งให้ Python harvester ทาง command-line** (`backend/src/api/handlers.rs:1338`, ~1049, ~1713)
+  - **Issue:** Gmail app password, Gemini API key, วันเกิด และเลขบัตร 5 ตัวท้ายอยู่ใน argv ของ `start_email_sync`, `sync_email_statements`, `test_email_connection` ดูได้ด้วย `ps -ef` หรือ `/proc/<pid>/cmdline`
+  - **Solution:** ส่งผ่าน env var ของ child process หรือเขียนเป็น JSON ลง stdin แล้วปรับ `email_harvester.py` ให้อ่านจากช่องทางนั้น
+
+- [x] **Task 39.7: endpoint Email Sync ไม่แยกตามผู้ใช้** (`backend/src/api/handlers.rs`, `backend/src/db/mod.rs`, `backend/scripts/email_harvester.py`)
+  - **Phase A Note:** ปรับ `processed_emails` / `processed_attachments` เป็น Composite PK `(user_id, message_id/file_hash)` พร้อม single-user `'default_user'` backfill และใส่ `user_id` ในทุก insert ของ harvester แล้ว
+  - **Issue:** `cancel_email_sync`, `get_email_sync_status`, `list_cached_emails`, `delete_cached_email`, `update_email_brokers`, `reset_email_brokers` รับ `_auth` แต่ไม่ใช้ ใช้ PID, `sync_progress` และ `email_sync.log` แบบ global และ query `processed_emails` ไม่มี `WHERE user_id = ?`
+  - **ผลกระทบ:** ผู้ใช้ B ยกเลิกการสแกนของ A ได้ และเห็นหัวเรื่องอีเมลการเงินของทุกคน
+  - **Solution:** เก็บ PID, progress และ log แยกตาม `user_id` และเพิ่มเงื่อนไข `user_id` ในทุก query ของ cache
+
+- [x] **Task 39.8: วันที่เริ่มต้นในฟอร์มเป็น UTC → ก่อน 07:00 น. ได้วันที่ของเมื่อวาน**
+  - **Issue:** ใช้ `new Date().toISOString().split('T')[0]` ที่ `TransactionModal.tsx` บรรทัด 43, 58, 86, 118, 130, `BatchTransactionTable.tsx:44`, `TransactionReviewModal.tsx:244, 606`
+  - **Solution:** สร้าง helper `todayLocalISO()` ใน `lib/` (เช่น `toLocaleDateString('sv-SE')`) แล้วใช้แทนทุกจุด
+  - **Verification:** Vitest ด้วย fake timer ตั้งเวลา 06:30 ICT
+
+- [x] **Task 39.9: Thai ESGX ปี 2025 ถูกรวมเพดานกับ Thai ESG** (`frontend/src/lib/thaiPit.ts:138`, `backend/src/api/payroll_tax.rs:532`)
+  - **Issue:** ESGX มีวงเงินแยก (เงินใหม่ 300,000 และวงเงินสับเปลี่ยนจาก LTF) แต่ระบบรวมเข้า cap 30%/300,000 ของ Thai ESG
+  - **ผลกระทบ:** ซื้อ Thai ESG 300,000 + ESGX 300,000 → ได้ลดหย่อนรวม 300,000 แทน 600,000 ภาษีสูงเกินจริงราว 90,000 บาท (ที่อัตรา 30%)
+  - **Solution:** เพิ่ม cap ของ `thai_esgx` แยกใน `TaxYearRules` ทั้ง Rust และ TS แล้วไม่นำไปรวมกับ `thai_esg_amount` (ยืนยันเงื่อนไขกับประกาศกรมสรรพากรก่อน)
+
+- [x] **Task 39.10: PVD ส่วนเกิน 10,000 บาทยังไม่มีเพดาน 15% ของค่าจ้าง** (`backend/src/api/payroll_tax.rs`)
+  - **Solution:** จำกัดส่วนยกเว้นที่ `min(pvd_total - 10,000, 15% ของค่าจ้าง)` และรวมกับกลุ่มเกษียณ 500,000 ตามเดิม
+
+- [ ] **Task 39.11: `update_transaction` อาจได้ 500 และไม่ resolve share class** (`backend/src/api/handlers.rs`)
+  - **Issue:** คำนวณ idempotency_key ใหม่ตอนแก้ไขแล้วอาจชน UNIQUE กับรายการอื่น และไม่ resolve `proj_id`/share class เหมือนตอน insert
+  - **Solution:** ตอบ 409 พร้อมข้อความเมื่อชน และเรียก resolver ตัวเดียวกับ path insert
+
+### ⚪ Rule compliance
+
+- [ ] **Task 39.12: การคำนวณภาษีใช้ `f64`** (`backend/src/api/payroll_tax.rs:444` ทั้งไฟล์)
+  - **Issue:** ผิดกฎ Financial Precision ใน CLAUDE.md (ห้ามใช้ `f64` กับเงิน)
+  - **Solution:** ย้าย struct และฟังก์ชัน compute ไปใช้ `rust_decimal::Decimal` (ทำพร้อม 39.9/39.10 เพื่อลดงานซ้ำ)
+
+- [ ] **Checkpoint:** รันทั้ง `cargo test` และ `npm test -- --run` ผ่าน + ทดสอบ 39.1 กับโดเมน production หลัง deploy
+
+---
+
+## Slice 40: UI/UX & Accessibility Overhaul (จาก Full-Project UI/UX Review, 2026-12-06)
+
+> ผลจากการรีวิวโค้ดฝั่ง frontend (ยังไม่ได้ทดสอบในเบราว์เซอร์จริง) แนะนำให้ทำ 40.1 (Modal กลาง) ก่อน เพราะแก้ปัญหาซ้ำได้ทั้ง 12 modal
+
+### A. ปัญหาร่วมทั้งแอป
+
+- [ ] **Task 40.1: คอมโพเนนต์ `<Modal>` กลาง (keyboard & a11y)**
+  - **Issue:** 12 modal กด Esc ปิดไม่ได้, Tab หลุดไปหน้าหลัง (ไม่มี focus trap), มีแค่ `FundDetailModal` ที่ใส่ `role="dialog"`/`aria-modal`, และหน้าหลังยังเลื่อนได้
+  - **Solution:** สร้าง `components/ui/Modal.tsx` (Esc ปิด, focus trap, คืนโฟกัสเมื่อปิด, `role="dialog"`, `aria-labelledby`, ล็อก scroll ของ body, ถามยืนยันถ้ามีข้อมูลที่ยังไม่บันทึก) แล้วย้าย modal ทั้งหมดมาใช้
+
+- [ ] **Task 40.2: มาตรฐานการลบ / การยืนยัน**
+  - **Issue:** `TransactionHistoryModal.tsx:38` ใช้ `confirm()` และใช้ `alert()` อีก 3 จุด (`TransactionHistoryModal.tsx:46`, `SyncCacheManagerModal.tsx:143, 156`) ส่วน `TransactionReviewModal.tsx:1238` ลบรายการทันทีโดยไม่ถาม (หน้าภาษีอยู่ใน 38.2 แล้ว)
+  - **Solution:** สร้าง `useConfirm()` จากกล่องยืนยันของ `TransactionHistoryPage.tsx:932` แทน `confirm()` ทั้งหมด และเปลี่ยน `alert()` เป็น toast
+
+- [ ] **Task 40.3: ขนาดตัวอักษรขั้นต่ำ**
+  - **Issue:** ใช้ `text-[8px]`–`text-[10px]` 68 จุด (มากสุด `TransactionReviewModal` 16, `HoldingsTable` 9) ภาษาไทยอ่านยาก
+  - **Solution:** ขั้นต่ำ 12px (`text-xs`) สำหรับเนื้อหา และ 11px เฉพาะ badge
+
+- [ ] **Task 40.4: Focus indicator**
+  - **Issue:** `outline-none` 34 จุดแต่มี `focus-visible` แค่ 1 จุด ผู้ใช้คีย์บอร์ดไม่เห็นโฟกัส
+  - **Solution:** เพิ่ม style กลาง `focus-visible:ring-2 focus-visible:ring-indigo-500` ให้ปุ่มและ input ทุกตัว
+
+- [ ] **Task 40.5: ขนาดพื้นที่กดของปุ่มไอคอน**
+  - **Issue:** ปุ่มไอคอนบน header และปุ่ม Edit/Delete ในตารางราว 22–26px ต่ำกว่า 44px ที่ Milestone 5.5 ระบุ
+  - **Solution:** ขยายพื้นที่กดเป็นอย่างน้อย 44×44px บนจอสัมผัส (ไอคอนคงขนาดเดิมได้)
+
+- [ ] **Task 40.6: ข้อความที่ยังไม่ผ่าน i18n**
+  - **Issue:** error fallback ภาษาอังกฤษ (`'Failed to ...'`) 29 จุด, `aria-label="Toggle Theme"` และ `Syncing` ใน `App.tsx:447, 469`, `aria-label` `Edit/Delete ${month}` ใน `PayrollTaxPage.tsx`
+  - **Solution:** ย้ายเข้า `lib/i18n.tsx` ทั้ง TH/EN และขยาย Repo-wide Thai Guard test ให้จับ English literal ใน `aria-label` และ toast ด้วย
+
+- [ ] **Task 40.7: ระบบธีมสว่างที่เขียน CSS ทับ**
+  - **Issue:** หลาย modal ใช้ `bg-slate-900`/`border-slate-800` โดยไม่มี `dark:` (เช่น `TransactionModal.tsx:470`, `CsvImportModal.tsx:517`) แล้วพึ่ง `html.light .bg-slate-900` ใน `index.css` คลาสใหม่ที่ลืมใส่ใน CSS จะพังเฉพาะธีมสว่าง ไม่ตรงกฎ Dark/Light ใน CLAUDE.md
+  - **Solution:** ย้ายไปใช้คู่ `bg-white dark:bg-slate-900` ทีละคอมโพเนนต์ แล้วลบ override ใน `index.css` ออกเมื่อครบ
+
+- [ ] **Task 40.8: เคารพ `prefers-reduced-motion`**
+  - **Issue:** ปุ่ม "รอตรวจทาน" และปุ่มสถานะสแกนอีเมลใน `App.tsx:428, 440` ใช้ `animate-pulse` ตลอดเวลา
+  - **Solution:** ใช้ badge จุดสีแทนการกะพริบทั้งปุ่ม และใส่ `motion-safe:` ให้ animation ทั้งหมด
+
+### B. Navigation & Dashboard (`App.tsx`)
+
+- [x] **Task 40.9: เก็บหน้าปัจจุบันใน URL**
+  - **Issue:** `activeView` เป็น state อย่างเดียว refresh แล้วกลับ dashboard, ปุ่ม Back / ปัดย้อนกลับใน PWA หลุดออกจากแอป, แชร์ลิงก์ตรงไปหน้าใดหน้าหนึ่งไม่ได้
+  - **Solution:** ใช้ hash route (`#/history`, `#/explorer`, `#/payroll`) หรือ router ที่รองรับ `history.pushState`
+
+- [ ] **Task 40.10: Header บนมือถือ**
+  - **Issue:** แท็บ 4 แท็บแสดงข้อความตลอด (`App.tsx:310`) + ปุ่มด้านขวา 8 ปุ่ม ล้น/แน่นบนจอแคบ
+  - **Solution:** ซ่อนข้อความแท็บบน `< sm` (ไอคอน + `aria-label`) หรือย้ายเป็น bottom tab bar บนมือถือ และรวมปุ่มรอง (theme, ภาษา, settings) เป็นเมนูเดียว
+
+- [ ] **Task 40.11: Semantic ของ nav และการ์ดแพลตฟอร์ม**
+  - **Issue:** การ์ดแพลตฟอร์มเป็น `<div onClick>` (`App.tsx:592`) กด Tab ไม่ถึงและไม่บอกสถานะที่เลือก แท็บ nav ไม่มี `aria-current`
+  - **Solution:** เปลี่ยนการ์ดเป็น `<button aria-pressed>` และใส่ `aria-current="page"` ให้แท็บที่เลือก
+
+### C. แต่ละหน้า
+
+- [x] **Task 40.12: Review Queue ไม่ควรเลือกทุกรายการไว้ก่อน** (`TransactionReviewModal.tsx:257`)
+  - **Issue:** เปิดมาแล้วเลือกทุกรายการ ผู้ใช้กด Commit ได้โดยไม่ตรวจ ขัดกับเจตนา Staged Import
+  - **Solution:** เลือกไว้เฉพาะ `match_confidence = EXACT` ส่วน `FUZZY`/`NONE` ให้ผู้ใช้เลือกเอง พร้อมแสดงจำนวนที่ยังไม่ได้ตรวจ
+
+- [x] **Task 40.13: Fund Explorer ตัวเลือก "ทั้งหมด" ดึง 20,000 แถว** (`FundExplorerPage.tsx:150`)
+  - **Solution:** ตัดตัวเลือก "ทั้งหมด" หรือใช้ virtualized list (เช่น `@tanstack/react-virtual`)
+
+- [x] **Task 40.14: หน้าประวัติไม่มีการแบ่งหน้า** (`TransactionHistoryPage.tsx`)
+  - **Solution:** แบ่งหน้าหรือ virtualize เมื่อรายการเกินราว 200 แถว (คงยอดรวมตามตัวกรองไว้ตามเดิม)
+
+### D. หน้าภาษีเงินเดือน (`PayrollTaxPage.tsx`) — เสริมจาก Slice 38
+
+- [ ] **Task 40.15: ตารางกระพริบและยิง API ทุกครั้งที่พิมพ์โบนัส**
+  - **Issue:** `expectedBonus`/`forecastEnabled` อยู่ใน deps ของ `loadAll` (บรรทัด 154) และ loading แทนที่ตารางทั้งก้อน (บรรทัด 720)
+  - **Solution:** debounce ช่องโบนัส, โหลดเฉพาะ tax summary ไม่ต้องโหลดตารางใหม่, ระหว่างโหลดแสดงข้อมูลเดิม
+
+- [ ] **Task 40.16: checkbox "ประมาณการครบ 12 เดือน" สองอันทำงานคนละแบบ**
+  - **Issue:** อันบน header (บรรทัด 584) บันทึกลงเซิร์ฟเวอร์ทันทีและส่งค่าลดหย่อนที่ยังไม่ได้บันทึกไปด้วยเงียบๆ อันในกล่องพยากรณ์ (บรรทัด 844) เปลี่ยนแค่หน้าจอ
+  - **Solution:** รวมเหลืออันเดียว หรือแยกชื่อให้ชัด และไม่ส่งค่าลดหย่อนที่ยังไม่บันทึกไปพร้อมกัน
+
+- [x] **Task 40.17: พื้นที่อัปโหลดสลิปลากไฟล์มาวางไม่ได้และกด Tab ไม่ถึง** (บรรทัด 610)
+  - **Solution:** เพิ่ม `onDragOver`/`onDrop` (พร้อม highlight ตอนลากผ่าน) และเปลี่ยนเป็น `<button>` หรือใส่ `role="button"`, `tabIndex={0}`, `onKeyDown`
+
+- [ ] **Task 40.18: ฟอร์มเพิ่ม/แก้ไขรายการเดือน**
+  - **Issue:** ใช้หัวข้อ "ตรวจสอบตัวเลขที่สแกนได้" ทั้งตอนเพิ่มเองและแก้ไข, กด Edit แถวอื่นแล้วทับข้อมูลที่พิมพ์ค้างโดยไม่เตือน, ฟอร์มโผล่เหนือตารางโดยไม่เลื่อนจอไปให้
+  - **Solution:** แยกหัวข้อ "เพิ่มรายการ" / "แก้ไขเดือน YYYY-MM", ถามก่อนทับ draft, `scrollIntoView` + โฟกัสช่องแรก
+
+- [x] **Task 40.19: ช่องเดือนเป็นข้อความอิสระ** (บรรทัด 1245)
+  - **Solution:** ใช้ `<input type="month">` หรือ dropdown 12 เดือนที่ผูกกับปีภาษี
+
+- [ ] **Task 40.20: ปุ่มบันทึกไม่มีสถานะกำลังบันทึก** (บรรทัด 674, 705, 914)
+  - **Solution:** ใส่ `disabled` + spinner ระหว่างบันทึก และสไตล์ `disabled:opacity-50`
+
+- [x] **Task 40.21: ปีภาษีฮาร์ดโค้ด** (บรรทัด 92, 576–578)
+  - **Solution:** คำนวณค่าเริ่มต้นและตัวเลือกจากปีปัจจุบัน (ปีนี้ย้อนหลัง 2–3 ปี)
+
+- [ ] **Task 40.22: `CommaNumberInput` ตัดค่าเกินเพดานเงียบๆ** (`CommaNumberInput.tsx`)
+  - **Issue:** พิมพ์ 50,000 เมื่อเพดาน 30,000 ช่องยังแสดง 50000 แต่ใช้ 30,000 คำนวณจนกว่าจะ blur
+  - **Solution:** แสดงค่าที่ถูกตัดทันที หรือแสดงข้อความ "สูงสุด 30,000" ใต้ช่อง
+
+- [ ] **Task 40.23: แก้ค่าลดหย่อนได้สองที่**
+  - **Issue:** ช่องแก้ค่าลดหย่อนในการ์ดสรุปภาษี และฟอร์ม ภ.ง.ด.90/91 แก้ `profileDraft` ชุดเดียวกัน
+  - **Solution:** เหลือที่เดียว (ฟอร์ม ภ.ง.ด.) และให้ปุ่มในการ์ดสรุปเลื่อนไปที่ฟอร์มนั้น
+
+- [ ] **Task 40.24: Polish หน้าภาษีอื่นๆ**
+  - ชื่อช่องค่าลดหย่อนถูก `truncate` โดยไม่มี `title` (บรรทัด 894)
+  - ตาราง 10 คอลัมน์บนมือถือ: ตรึงคอลัมน์เดือนและปุ่ม หรือแสดงเป็นการ์ดบนจอเล็ก
+  - privacy mode ยังแสดงตัวเลขในช่องกรอก what-if และช่องค่าลดหย่อน
+  - ปุ่ม X ปิดกล่อง (บรรทัด 657, 693) ไม่มี `aria-label` และไม่มีสี hover ในธีมมืด
+
+- [ ] **Checkpoint:** `npm test -- --run` ผ่าน + ตรวจด้วยคีย์บอร์ดอย่างเดียว (Tab/Esc/Enter) ทุกหน้า + ตรวจบนจอ 375px ทั้งธีมสว่างและมืด
+
+---
+
+## Urgent Hotfix: Review Fixes หลัง commit `b5dd853` (2026-12-07, Completed)
+
+> แก้ regression และบั๊กที่พบจากการ review commit `b5dd853` และ Phase A รวม 5 รอบ ผ่าน `cargo test` (127), harvester (30), Vitest (96) และ `tsc -b`
+
+- [x] **Email cache ไม่สแกนซ้ำไม่รู้จบ:** `processed_emails` / `processed_attachments` เป็น composite PK `(user_id, key)`, backfill จาก `default_user` เฉพาะเมื่อ `default_user` ไม่มีธุรกรรมและมี user จริงคนเดียว, marker `processed_cache_default_user_backfill_v1` บันทึกเสมอ, migration ฝั่ง Python ห่อ `BEGIN IMMEDIATE`
+- [x] **Migration `sell_net_proceeds_v1`:** แปลงเฉพาะแถวที่ตรงสูตรเก่า `units*price + fee`, ข้ามแถวกำกวมพร้อม warning, เก็บ suffix `:dup:` และตรวจ UNIQUE ก่อน UPDATE, ใช้ `SELL` เป็นชื่อมาตรฐานใน idempotency key, บันทึกยอดเดิมลง `migration_audit_sell_net_proceeds_v1`, error ไม่ทำให้ startup ล้ม (log + Sentry)
+- [x] **Health check:** `/api/health` ตอบ 200 เสมอ (`ok` / `degraded`) และ `/api/health/migrations` ตอบ 503 เมื่อ migration ค้าง ไม่ส่ง error ดิบออกภายนอก
+- [x] **Review Queue Golden Rule:** แถว statement ที่มีทั้ง units และ total คงทั้งสองค่า (แสดง badge เมื่อไม่สอดคล้อง), แถว manual (`MANUAL_ENTRY` / `MANUAL_BATCH_ENTRY`) คง units แล้วคำนวณ total ใหม่, PATCH `{units, fee}` คำนวณ total ใหม่, เปลี่ยน share class / เลือกกองทุนใช้กฎเดียวกัน, เปลี่ยนประเภทจาก `UNKNOWN` คำนวณยอดรวมค่าธรรมเนียมใหม่
+- [x] **ประเภทธุรกรรม:** `backend/config/transaction_types.json` เป็นต้นฉบับเดียว (Rust `include_str!`, Python, TS ผ่าน `GET /api/transaction-types`) พร้อมเทสเทียบความตรงกัน, ค่าที่ไม่รู้จักหรือค่าว่างเป็น `UNKNOWN` (ไม่ใช่ BUY), KBank parser รองรับ `Switching In` / `Sub` / `Red` และตัดประเภทออกจาก dedup key
+- [x] **Commit pending:** ตรวจแถว `UNKNOWN` ก่อนเริ่ม transaction แล้วตอบ 400 พร้อม `invalid_ids`, UI โหลดรายการใหม่และไฮไลต์แถวที่ต้องแก้
+- [x] **harvester:** แปลงรายการขายเป็นยอดสุทธิเฉพาะกรณี `units*price + fee` ชัดเจน กรณีราคาอาจคำนวณย้อนจากยอดสุทธิคงค่าเดิมพร้อม warning
+- [x] **Precision:** ยอดเงิน / ค่าธรรมเนียมปัด 2 ตำแหน่ง, units / unit_price 4 ตำแหน่ง, `computeTotalAmount` ตัดค่าธรรมเนียมติดลบเป็น 0
+- [x] **Docker:** root `Dockerfile` copy `backend/config` แล้ว
+
+---
+
+## Pre-Deploy Plan: งานที่ต้องเสร็จก่อน deploy (2026-12-07)
+
+> ลำดับงานที่เหลือทั้งหมด รายละเอียดของแต่ละข้ออยู่ใน Slice 39 / 40 / 41 ด้านบนและด้านล่าง
+
+- [ ] **Phase 1 — Security (39.1 ส่วนที่เหลือ, 39.6):** จำกัดการดึง JWKS (single-flight + cooldown), บังคับ `iss` / `azp` / `aud` (ขาด env แล้วบูตไม่ขึ้น), เทส JWT ด้วย RS256 จริง (ลายเซ็นผิด, `exp` หมดอายุ, `X-User-Id` อย่างเดียว), ยืนยันว่าไม่มีค่าลับใน argv ทั้ง 3 path
+- [ ] **Phase 2 — ความถูกต้องของตัวเลข:** ยอดรวมฟอร์ม SELL ใน `TransactionModal.tsx:480-488`, กล่องเตือนรายการซ้ำขึ้นสองกล่อง, stale closure ของ `loadAll` ใน `PayrollTaxPage.tsx`, `update_payroll_record` ชน UNIQUE ได้ 500, ตรวจยืนยัน 39.5 และ 39.11
+- [ ] **Phase 3 — Slice 41** (`entry_origin` / `amount_basis` และงานที่ย้ายมา)
+- [ ] **Phase 4 — 39.12:** ย้าย `payroll_tax.rs` ไปใช้ `Decimal` ทั้งไฟล์
+- [ ] **Phase 5 — Slice 40 ที่เหลือ:** แก้ modal stack (Esc / Tab ซ้อนกล่อง) แล้วย้าย modal อีก 10 ตัวไปใช้ `<Modal>`, 40.2–40.8, 40.10–40.11, 40.15–40.16, 40.18, 40.20, 40.22–40.24
+- [ ] **Phase 6 — เอกสาร:** ติ๊กสถานะ todo / roadmap ให้ตรงจริง, ปรับบรรทัด Status ใน roadmap, จำนวนเทสใน CLAUDE.md
+- [ ] **Phase 7 — Deploy:** เทสครบทุกชุด → review รอบสุดท้าย → สำรอง `portfolio.db` (ปิด auto-pull ถ้ามี) → push / รอ CI → ตั้ง env `CLERK_ISSUER`, `CLERK_AUTHORIZED_PARTIES` → restart → ตรวจ `/api/health`, `/api/health/migrations`, ตาราง `migration_audit_sell_net_proceeds_v1`, Realized P/L เทียบแอปธนาคาร, `X-User-Id` ปลอมได้ 401, sync อีเมลไม่สแกนซ้ำ → ถ้ามีปัญหาคืน DB และ rollback image
+
+---
+
+## Slice 41: Explicit `entry_origin` & `amount_basis` Metadata (ถัดจาก Urgent Hotfix)
+
+> เปลี่ยนจากการอนุมาน `source_file` / สูตรตัวเลขเป็นการบันทึก metadata ตรงๆ ทั้งระบบ เพื่อปิดปัญหาค้างเรื่อง statement vs manual และการเดา `NET`/`GROSS`
+
+- [ ] **Task 41.1: เพิ่มคอลัมน์ `entry_origin` (`STATEMENT` / `MANUAL`) และ `amount_basis` (`NET` / `GROSS` / `UNKNOWN`) ใน `pending_transactions` และ `transactions`**
+  - **Parser / Harvester / CSV / Reconcile / Forms:** ระบุ `entry_origin` และ `amount_basis` ตั้งแต่นำเข้า หรือกรอกฟอร์ม; ถ้า `amount_basis = UNKNOWN` ไม่แปลงค่าอัตโนมัติ แต่แสดงให้ผู้ใช้ตรวจสอบ
+  - **Update / Commit / Duplicate Check (`email_harvester.py:1251`):** อ่านกฎการคงยอด/คำนวณใหม่จาก `entry_origin` และ `amount_basis` โดยตรงแทนการเช็ค `source_file` หรือเทียบ `total_amount` กับสูตร; จัดการแถว statement ที่ขาด `units` ให้ `repository.rs` คง `total_amount` ได้แม้ UI ส่ง `units` ที่เติมมาให้ด้วย
+  - **Reconcile & CSV (`statement_reconcile.rs:448`, `CsvImportModal.tsx:333`):** เปลี่ยน `statement_reconcile.rs` ให้ไม่ใช้ `TransactionType::from_str` ตีค่าแปลกเป็น BUY และเพิ่ม dropdown เลือกประเภทให้แถว `UNKNOWN` ในหน้า CSV/Reconcile
+  - **Hardening เพิ่มเติม:** ปรับ Dime table fast-path (`email_harvester.py:718, 745`) ให้ไม่เดา SELL อัตโนมัติ, เรียก `LazyLock::force` สำหรับ `TRANSACTION_TYPE_ALIAS_MAP` ใน `main.rs` เพื่อให้ panic ทันทีตอนบูตหาก JSON พัง, กัน TOCTOU ระหว่างตรวจกับเริ่ม transaction ใน `commit_pending_transactions`, และเพิ่ม `COPY backend/Cargo.lock` ใน root `Dockerfile`
+  - **Migration Audit:** ตรวจสอบแถว `amount_basis = UNKNOWN` ที่เหลือจากการไม่เดาอัตโนมัติใน UI คิวตรวจทาน / รายงานตรวจสอบ (และดูตาราง `migration_audit_sell_net_proceeds_v1` สำหรับแถวที่ถูกแปลง)
+
+
 

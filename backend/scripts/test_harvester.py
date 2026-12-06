@@ -625,5 +625,203 @@ SCBAM
             fake_mail.close.assert_called()
             fake_mail.logout.assert_called()
 
+    def test_insert_pending_sell_with_fee_subtracts_fee(self):
+        """SELL transactions must store net proceeds (units * price - fee) instead of gross or gross + fee."""
+        conn = sqlite3.connect(":memory:")
+        c = conn.cursor()
+        c.executescript("""
+            CREATE TABLE funds (proj_id TEXT PRIMARY KEY, proj_abbr_name TEXT, proj_name_th TEXT, proj_name_en TEXT, last_nav TEXT, last_nav_date TEXT);
+            CREATE TABLE fund_aliases (alias TEXT PRIMARY KEY, proj_id TEXT, canonical_abbr TEXT, display_name TEXT);
+            CREATE TABLE fund_nav_history (proj_id TEXT, nav_date TEXT, fund_class_name TEXT, nav TEXT, buy_price TEXT, sell_price TEXT);
+            CREATE TABLE pending_transactions (
+                id TEXT PRIMARY KEY, user_id TEXT, sync_batch_id TEXT, source_file TEXT, source_email TEXT,
+                platform TEXT, raw_fund_name TEXT, proj_id TEXT, fund_abbr TEXT, fund_name_th TEXT, fund_name_en TEXT,
+                match_confidence TEXT, trans_type TEXT, trans_date TEXT, units TEXT, unit_price TEXT,
+                nav_source TEXT, total_amount TEXT, fee TEXT, note TEXT, status TEXT
+            );
+            INSERT INTO funds VALUES ('M0001', 'K-USA-A(A)', 'กองทุน', 'Fund', NULL, NULL);
+        """)
+
+        # 1) Unambiguous legacy gross + fee on SELL -> adjusted to net (100*10 = 1000, +50 = 1050 -> 950)
+        inserted = self.harvester.insert_pending(
+            conn, "u1", "b1", "KBANK", "K-USA-A(A)",
+            {"trans_type": "SELL", "trans_date": "2026-03-01", "units": 100.0, "unit_price": 10.0, "total_amount": 1050.0, "fee": 50.0},
+            source_file="sell.pdf",
+        )
+        self.assertTrue(inserted)
+        tot1 = conn.execute("SELECT total_amount FROM pending_transactions WHERE source_file = 'sell.pdf'").fetchone()[0]
+        self.assertEqual(tot1, "950.00")
+
+        # 2) Missing total_amount on SELL with fee -> computed as net (50*20 - 25 = 975)
+        inserted2 = self.harvester.insert_pending(
+            conn, "u1", "b1", "KBANK", "K-USA-A(A)",
+            {"trans_type": "SELL", "trans_date": "2026-03-02", "units": 50.0, "unit_price": 20.0, "total_amount": 0.0, "fee": 25.0},
+            source_file="sell2.pdf",
+        )
+        self.assertTrue(inserted2)
+        tot2 = conn.execute("SELECT total_amount FROM pending_transactions WHERE source_file = 'sell2.pdf'").fetchone()[0]
+        self.assertEqual(tot2, "975.00")
+
+        # 3) Ambiguous SELL where PDF total_amount == units * unit_price (49950 / 1000 = 49.95) with fee 50:
+        #    could be Gemini back-calculated net/units -> must log WARNING and keep 49950.00 (never subtract fee twice!)
+        with self.assertLogs(self.harvester.logger, level="WARNING") as cm_ambig:
+            inserted3 = self.harvester.insert_pending(
+                conn, "u1", "b1", "KBANK", "K-USA-A(A)",
+                {"trans_type": "SELL", "trans_date": "2026-03-03", "units": 1000.0, "unit_price": 49.95, "total_amount": 49950.0, "fee": 50.0},
+                source_file="sell3.pdf",
+            )
+        self.assertTrue(inserted3)
+        self.assertTrue(any("Ambiguous SELL" in m for m in cm_ambig.output))
+        tot3 = conn.execute("SELECT total_amount FROM pending_transactions WHERE source_file = 'sell3.pdf'").fetchone()[0]
+        self.assertEqual(tot3, "49950.00")
+
+        # 4) Already-net PDF SELL (950.00) must NOT subtract fee a second time
+        inserted4 = self.harvester.insert_pending(
+            conn, "u1", "b1", "KBANK", "K-USA-A(A)",
+            {"trans_type": "SELL", "trans_date": "2026-03-04", "units": 100.0, "unit_price": 10.0, "total_amount": 950.0, "fee": 50.0},
+            source_file="sell4.pdf",
+        )
+        self.assertTrue(inserted4)
+        tot4 = conn.execute("SELECT total_amount FROM pending_transactions WHERE source_file = 'sell4.pdf'").fetchone()[0]
+        self.assertEqual(tot4, "950.00")
+
+        # 5) SELL & BUY synonyms from shared transaction_types.json normalize accurately
+        for idx, alias in enumerate(("RED", "REDEEM", "REDEMPTION", "SWITCHING OUT", "TRANSFER OUT", "SWO", "ขายคืน"), start=1):
+            fname = f"sell_alias_{idx}.pdf"
+            self.assertEqual(self.harvester.normalize_trans_type(alias), "SELL")
+            self.assertEqual(self.harvester.compute_total_amount(alias, 100.0, 10.0, 50.0), 950.0)
+            self.assertTrue(self.harvester.insert_pending(
+                conn, "u1", "b1", "KBANK", "K-USA-A(A)",
+                {"trans_type": alias, "trans_date": f"2026-03-1{idx}", "units": 100.0, "unit_price": 10.0, "total_amount": 1050.0, "fee": 50.0},
+                source_file=fname,
+            ))
+            t_type, t_amt = conn.execute("SELECT trans_type, total_amount FROM pending_transactions WHERE source_file = ?", (fname,)).fetchone()
+            self.assertEqual(t_type, "SELL")
+            self.assertEqual(t_amt, "950.00")
+
+        for alias in ("BUY", "SUB", "SUBSCRIPTION", "SWI", "PURCHASE", "ซื้อ"):
+            self.assertEqual(self.harvester.normalize_trans_type(alias), "BUY")
+
+        # 6) Mismatched PDF SELL total_amount (neither gross nor net) must log WARNING and preserve PDF total_amount
+        with self.assertLogs(self.harvester.logger, level="WARNING") as cm:
+            inserted6 = self.harvester.insert_pending(
+                conn, "u1", "b1", "KBANK", "K-USA-A(A)",
+                {"trans_type": "SELL", "trans_date": "2026-03-20", "units": 100.0, "unit_price": 10.0, "total_amount": 980.0, "fee": 50.0},
+                source_file="sell_mismatch.pdf",
+            )
+        self.assertTrue(inserted6)
+        self.assertTrue(any("matches neither gross" in m for m in cm.output))
+        tot6 = conn.execute("SELECT total_amount FROM pending_transactions WHERE source_file = 'sell_mismatch.pdf'").fetchone()[0]
+        self.assertEqual(tot6, "980.00")
+
+        # 7) Unknown or empty trans_type must NOT become BUY silently; stages as UNKNOWN with WARNING
+        self.assertEqual(self.harvester.normalize_trans_type("FX_SWAP"), "UNKNOWN")
+        self.assertEqual(self.harvester.normalize_trans_type(""), "UNKNOWN")
+        with self.assertLogs(self.harvester.logger, level="WARNING") as cm_unk:
+            inserted7 = self.harvester.insert_pending(
+                conn, "u1", "b1", "KBANK", "K-USA-A(A)",
+                {"trans_type": "", "trans_date": "2026-03-21", "units": 100.0, "unit_price": 10.0, "total_amount": 0.0, "fee": 50.0},
+                source_file="unknown_type.pdf",
+            )
+        self.assertTrue(inserted7)
+        self.assertTrue(any("Unknown or empty trans_type" in m for m in cm_unk.output))
+        t_type_u, t_amt_u = conn.execute("SELECT trans_type, total_amount FROM pending_transactions WHERE source_file = 'unknown_type.pdf'").fetchone()
+        self.assertEqual(t_type_u, "UNKNOWN")
+        self.assertEqual(t_amt_u, "1000.00")
+
+    def test_transaction_types_json_parity_across_python_and_ts(self):
+        """Ensure backend/config/transaction_types.json parses cleanly and stays in sync with TS fallback."""
+        cfg_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "config", "transaction_types.json")
+        with open(cfg_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        for canon in ("BUY", "SELL", "DIVIDEND"):
+            self.assertIn(canon, data)
+            self.assertGreater(len(data[canon]), 0)
+            for alias in data[canon]:
+                self.assertEqual(self.harvester.normalize_trans_type(alias), canon)
+
+        ts_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "frontend", "src", "lib", "transactionMath.ts")
+        i18n_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "frontend", "src", "lib", "i18n.tsx")
+        with open(ts_path, "r", encoding="utf-8") as f:
+            ts_src = f.read()
+        with open(i18n_path, "r", encoding="utf-8") as f:
+            i18n_src = f.read()
+        combined_ts = ts_src + "\n" + i18n_src
+        for canon in ("BUY", "SELL", "DIVIDEND"):
+            for alias in data[canon]:
+                self.assertIn(f"'{alias}'", combined_ts, f"Alias '{alias}' missing in frontend TS/i18n fallback")
+
+    def test_migrate_processed_cache_composite_pk_transactional_rollback(self):
+        """If DDL fails mid-migration in Python, rollback restores original table untouched."""
+        conn = sqlite3.connect(":memory:")
+        c = conn.cursor()
+        c.executescript("""
+            CREATE TABLE processed_emails (
+                message_id TEXT PRIMARY KEY,
+                broker TEXT, subject TEXT, email_date TEXT, tx_count INTEGER DEFAULT 0,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            );
+            INSERT INTO processed_emails (message_id, broker, tx_count) VALUES ('<keep@x>', 'KBANK', 1);
+            CREATE TABLE processed_attachments (
+                file_hash TEXT PRIMARY KEY,
+                filename TEXT, tx_count INTEGER DEFAULT 0,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE TABLE processed_emails_new (bad_col TEXT);
+        """)
+        # Poison DROP TABLE IF EXISTS processed_emails_new? No, use a view named processed_emails_new so DROP TABLE raises OperationalError
+        c.execute("DROP TABLE processed_emails_new")
+        c.execute("CREATE VIEW processed_emails_new AS SELECT 1")
+        with self.assertRaises(sqlite3.OperationalError):
+            self.harvester._migrate_processed_cache_composite_pk(c)
+        # Original table and row remain intact
+        row = c.execute("SELECT message_id FROM processed_emails").fetchone()
+        self.assertEqual(row[0], "<keep@x>")
+
+    def test_migrate_processed_cache_composite_pk_multi_user(self):
+        """Migrated cache tables must allow identical message_id/file_hash across distinct user_id rows."""
+        conn = sqlite3.connect(":memory:")
+        c = conn.cursor()
+        c.executescript("""
+            CREATE TABLE processed_emails (
+                message_id TEXT PRIMARY KEY,
+                broker TEXT, subject TEXT, email_date TEXT, tx_count INTEGER DEFAULT 0,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE TABLE processed_attachments (
+                file_hash TEXT PRIMARY KEY,
+                filename TEXT, tx_count INTEGER DEFAULT 0,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            );
+            INSERT INTO processed_emails (message_id, broker, tx_count) VALUES ('<m1@x>', 'KBANK', 1);
+            INSERT INTO processed_attachments (file_hash, filename, tx_count) VALUES ('h1', 'a.pdf', 1);
+        """)
+        self.harvester._migrate_processed_cache_composite_pk(c)
+        c.execute("INSERT INTO processed_emails (user_id, message_id, broker, tx_count) VALUES ('u1', '<m1@x>', 'KBANK', 1)")
+        c.execute("INSERT INTO processed_emails (user_id, message_id, broker, tx_count) VALUES ('u2', '<m1@x>', 'KBANK', 1)")
+        c.execute("INSERT INTO processed_attachments (user_id, file_hash, filename, tx_count) VALUES ('u1', 'h1', 'a.pdf', 1)")
+        count = c.execute("SELECT COUNT(*) FROM processed_emails WHERE message_id = '<m1@x>'").fetchone()[0]
+        self.assertEqual(count, 3)  # default_user + u1 + u2
+
+    def test_kbank_html_table_switching_in_sub_red_and_bilingual_dedup(self):
+        """KBank HTML parser must recognize Switching In / Sub / Red and dedup bilingual TH+EN tables."""
+        html = """
+        <table>
+          <tr><td>วันที่</td><td>รายการ</td><td>กองทุน</td><td>ผ่านช่องทาง</td><td>เลขที่บัญชีกองทุน</td><td>จำนวนหน่วย</td><td>จำนวนเงิน</td><td>มูลค่าต่อหน่วย</td></tr>
+          <tr><td>01/03/2026</td><td>Switching In</td><td>K-USA-A(A)</td><td>K PLUS</td><td>XXX-5-75289-0</td><td>100.0000</td><td>1,000.00</td><td>10.0000</td></tr>
+          <tr><td>01/03/2026</td><td>สับเปลี่ยนเข้า</td><td>K-USA-A(A)</td><td>K PLUS</td><td>XXX-5-75289-0</td><td>100.0000</td><td>1,000.00</td><td>10.0000</td></tr>
+          <tr><td>02/03/2026</td><td>Sub</td><td>K-CHINA-A(A)</td><td>K PLUS</td><td>XXX-5-75289-0</td><td>50.0000</td><td>500.00</td><td>10.0000</td></tr>
+          <tr><td>03/03/2026</td><td>Red</td><td>K-TECH-A(A)</td><td>K PLUS</td><td>XXX-5-75289-0</td><td>80.0000</td><td>800.00</td><td>10.0000</td></tr>
+        </table>
+        """
+        txs = self.harvester.parse_html_table_kasikorn(html)
+        self.assertEqual(len(txs), 3)  # Thai+English duplicate of K-USA-A(A) collapsed to 1
+        self.assertEqual(txs[0]["fund_code"], "K-USA-A(A)")
+        self.assertEqual(txs[0]["trans_type"], "BUY")
+        self.assertEqual(txs[1]["fund_code"], "K-CHINA-A(A)")
+        self.assertEqual(txs[1]["trans_type"], "BUY")
+        self.assertEqual(txs[2]["fund_code"], "K-TECH-A(A)")
+        self.assertEqual(txs[2]["trans_type"], "SELL")
+
 if __name__ == "__main__":
     unittest.main()

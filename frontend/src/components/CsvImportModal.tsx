@@ -24,6 +24,7 @@ import {
 import { extractTextFromPdf, arrayBufferToBase64 } from '../lib/pdfParser';
 import { useI18n } from '../lib/i18n';
 import { type ParsedRow, getRowAmount } from './import/types';
+import { computeTotalAmount } from '../lib/transactionMath';
 import { useColumnResizer } from './import/useColumnResizer';
 import { PasswordPromptCard } from './import/PasswordPromptCard';
 import { ImportPreviewTable } from './import/ImportPreviewTable';
@@ -272,7 +273,7 @@ export const CsvImportModal: React.FC<Props> = ({ isOpen, onClose, onSuccess }) 
                 trans_type: tx.trans_type,
                 units: tx.units,
                 unit_price: tx.unit_price,
-                total_amount: tx.units * tx.unit_price,
+                total_amount: computeTotalAmount(tx.trans_type, tx.units, tx.unit_price, tx.fee ?? 0),
                 fee: tx.fee ?? 0,
                 note: tx.note || '',
               })),
@@ -331,6 +332,10 @@ export const CsvImportModal: React.FC<Props> = ({ isOpen, onClose, onSuccess }) 
         trans_date: r.trans_date,
         units: r.units.toFixed(4),
         unit_price: r.unit_price.toFixed(4),
+        total_amount: (r.total_amount > 0
+          ? r.total_amount
+          : computeTotalAmount(r.trans_type, r.units, r.unit_price, r.fee)
+        ).toFixed(2),
         fee: r.fee.toString(),
         note: r.note,
       }));

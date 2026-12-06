@@ -1,3 +1,5 @@
+import { registerTransactionTypeAliases } from './transactionMath';
+
 export interface HoldingPosition {
   proj_id: string;
   fund_abbr: string;
@@ -686,6 +688,16 @@ export async function batchDeletePending(ids: string[]): Promise<{ count: number
   return res.json();
 }
 
+export class CommitPendingValidationError extends Error {
+  invalidIds: string[];
+
+  constructor(message: string, invalidIds: string[]) {
+    super(message);
+    this.name = 'CommitPendingValidationError';
+    this.invalidIds = invalidIds;
+  }
+}
+
 export async function commitPendingTransactions(payload: { ids?: string[]; all?: boolean }): Promise<{ count: number }> {
   const res = await authFetch(`${API_BASE}/transactions/pending/commit`, {
     method: 'POST',
@@ -693,7 +705,19 @@ export async function commitPendingTransactions(payload: { ids?: string[]; all?:
     body: JSON.stringify(payload),
   });
   if (!res.ok) {
-    throw new Error('Failed to commit pending transactions');
+    let body: any = null;
+    try {
+      body = await res.json();
+    } catch {
+      body = null;
+    }
+    if (res.status === 400 && Array.isArray(body?.invalid_ids) && body.invalid_ids.length > 0) {
+      throw new CommitPendingValidationError(
+        body.error || 'Invalid transaction type in pending rows',
+        body.invalid_ids
+      );
+    }
+    throw new Error(body?.error || 'Failed to commit pending transactions');
   }
   return res.json();
 }
@@ -1271,4 +1295,16 @@ export async function updateTaxProfile(
   });
   if (!res.ok) throw new Error('Failed to update tax profile');
   return res.json();
+}
+
+export async function syncTransactionTypeAliases(): Promise<void> {
+  if (typeof fetch !== 'function') return;
+  try {
+    const res = await fetch(`${API_BASE}/transaction-types`);
+    if (!res.ok) return;
+    const data = await res.json();
+    registerTransactionTypeAliases(data);
+  } catch {
+    // Keep built-in fallback synonym map if offline
+  }
 }

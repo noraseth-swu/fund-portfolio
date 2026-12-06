@@ -1,11 +1,34 @@
 pub mod repository;
 pub mod schema;
 
+use crate::domain::models::{Transaction, TransactionType};
+use rust_decimal::Decimal;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
-use sqlx::{Pool, Sqlite};
+use sqlx::{Pool, Row, Sqlite};
 use std::str::FromStr;
 
 pub type DbPool = Pool<Sqlite>;
+
+/// ตรวจสอบรายการ one-time migration ที่ยังไม่ถูกบันทึกใน schema_migrations เพื่อรายงานผ่าน /api/health และ /api/health/migrations
+pub async fn pending_startup_migrations(pool: &DbPool) -> Result<Vec<&'static str>, String> {
+    const REQUIRED: [&str; 2] = [
+        "processed_cache_default_user_backfill_v1",
+        "sell_net_proceeds_v1",
+    ];
+    let mut missing = Vec::new();
+    for name in REQUIRED {
+        let applied: Option<i64> =
+            sqlx::query_scalar("SELECT 1 FROM schema_migrations WHERE name = ?1")
+                .bind(name)
+                .fetch_optional(pool)
+                .await
+                .map_err(|e| format!("Failed checking migration '{}': {}", name, e))?;
+        if applied.is_none() {
+            missing.push(name);
+        }
+    }
+    Ok(missing)
+}
 
 pub async fn init_db(
     database_url: &str,
@@ -131,7 +154,9 @@ async fn seed_default_brokers(
     Ok(())
 }
 
-async fn create_tables(pool: &DbPool) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+pub(crate) async fn create_tables(
+    pool: &DbPool,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     sqlx::query(
         r#"
         -- 1. ตารางเก็บข้อมูลกองทุน
@@ -319,20 +344,30 @@ async fn create_tables(pool: &DbPool) -> Result<(), Box<dyn std::error::Error + 
 
         -- 6. ตารางบันทึกประวัติอีเมลที่เคยประมวลผลแล้ว (Checkpoint & Resume) ป้องกันการสแกนซ้ำและประหยัด Token 100%
         CREATE TABLE IF NOT EXISTS processed_emails (
-            message_id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL DEFAULT 'default_user',
+            message_id TEXT NOT NULL,
             broker TEXT,
             subject TEXT,
             email_date TEXT,
             tx_count INTEGER DEFAULT 0,
-            created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (user_id, message_id)
         );
 
         -- 7. ตารางบันทึกไฟล์แนบ PDF ที่เคยถอดรหัสแล้ว (Content Hash)
         CREATE TABLE IF NOT EXISTS processed_attachments (
-            file_hash TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL DEFAULT 'default_user',
+            file_hash TEXT NOT NULL,
             filename TEXT,
             tx_count INTEGER DEFAULT 0,
-            created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (user_id, file_hash)
+        );
+
+        -- 7b. ตารางติดตาม Migration แบบครั้งเดียว (Idempotent Data Migrations)
+        CREATE TABLE IF NOT EXISTS schema_migrations (
+            name TEXT PRIMARY KEY,
+            applied_at DATETIME DEFAULT CURRENT_TIMESTAMP
         );
 
         -- 8. ตารางบันทึกสถานะการถือครองกองทุนสำรองเลี้ยงชีพ (PVD Latest Position Snapshot)
@@ -542,10 +577,25 @@ async fn create_tables(pool: &DbPool) -> Result<(), Box<dyn std::error::Error + 
         "ALTER TABLE tax_profiles ADD COLUMN thai_esgx REAL NOT NULL DEFAULT 0",
         "ALTER TABLE tax_profiles ADD COLUMN home_construction REAL NOT NULL DEFAULT 0",
         "ALTER TABLE tax_profiles ADD COLUMN art_purchase REAL NOT NULL DEFAULT 0",
-        "ALTER TABLE processed_emails ADD COLUMN user_id TEXT NOT NULL DEFAULT 'default_user'",
-        "ALTER TABLE processed_attachments ADD COLUMN user_id TEXT NOT NULL DEFAULT 'default_user'",
     ] {
         let _ = sqlx::query(sql).execute(pool).await;
+    }
+
+    if let Err(err) = migrate_processed_cache_composite_pk(pool).await {
+        let msg = format!(
+            "Data migration processed_cache_composite_pk failed (continuing startup): {}",
+            err
+        );
+        tracing::error!("{}", msg);
+        sentry::capture_message(&msg, sentry::Level::Error);
+    }
+    if let Err(err) = migrate_sell_net_proceeds_v1(pool).await {
+        let msg = format!(
+            "Data migration sell_net_proceeds_v1 failed (continuing startup): {}",
+            err
+        );
+        tracing::error!("{}", msg);
+        sentry::capture_message(&msg, sentry::Level::Error);
     }
 
     // Migration: แก้ไขการ map ชื่อย่อกองทุน TTB จาก ES-GF -> ES-GF-A และ TSF -> TSF-A
@@ -569,6 +619,479 @@ async fn create_tables(pool: &DbPool) -> Result<(), Box<dyn std::error::Error + 
     )
     .execute(pool)
     .await;
+
+    Ok(())
+}
+
+struct CacheTableMigrationSpec {
+    pragma_sql: &'static str,
+    create_new_sql: &'static str,
+    drop_tmp_sql: &'static str,
+    copy_with_user_sql: &'static str,
+    copy_default_user_sql: &'static str,
+    drop_old_sql: &'static str,
+    rename_sql: &'static str,
+}
+
+/// ตรวจสอบว่า cache table (processed_emails / processed_attachments) มี user_id และ composite PK แล้วหรือยัง
+async fn inspect_cache_table_schema(
+    pool: &DbPool,
+    pragma_sql: &'static str,
+) -> Result<(bool, bool), Box<dyn std::error::Error + Send + Sync>> {
+    let cols = sqlx::query(pragma_sql).fetch_all(pool).await?;
+    let mut has_user_id = false;
+    let mut pk_count = 0usize;
+    let mut user_id_is_pk = false;
+    for col in cols {
+        let name: String = col.get("name");
+        let pk: i64 = col.get("pk");
+        if name == "user_id" {
+            has_user_id = true;
+            if pk > 0 {
+                user_id_is_pk = true;
+            }
+        }
+        if pk > 0 {
+            pk_count += 1;
+        }
+    }
+    let has_composite_pk = has_user_id && user_id_is_pk && pk_count >= 2;
+    Ok((has_user_id, has_composite_pk))
+}
+
+async fn rebuild_cache_table_if_needed(
+    pool: &DbPool,
+    spec: &CacheTableMigrationSpec,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let (has_user_id, has_composite_pk) = inspect_cache_table_schema(pool, spec.pragma_sql).await?;
+    if has_composite_pk {
+        return Ok(());
+    }
+
+    let copy_sql = if has_user_id {
+        spec.copy_with_user_sql
+    } else {
+        spec.copy_default_user_sql
+    };
+
+    let mut tx = pool.begin().await?;
+    sqlx::query(spec.drop_tmp_sql).execute(&mut *tx).await?;
+    sqlx::query(spec.create_new_sql).execute(&mut *tx).await?;
+    sqlx::query(copy_sql).execute(&mut *tx).await?;
+    sqlx::query(spec.drop_old_sql).execute(&mut *tx).await?;
+    sqlx::query(spec.rename_sql).execute(&mut *tx).await?;
+    tx.commit().await?;
+
+    Ok(())
+}
+
+/// แปลง processed_emails และ processed_attachments ให้ใช้ Composite Primary Key (user_id, message_id/file_hash)
+/// และย้าย cache ของ 'default_user' ไปยัง user_id จริงเฉพาะกรณีมีผู้ใช้จริงเพียงคนเดียวในระบบ
+async fn migrate_processed_cache_composite_pk(
+    pool: &DbPool,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    rebuild_cache_table_if_needed(
+        pool,
+        &CacheTableMigrationSpec {
+            pragma_sql: "PRAGMA table_info(processed_emails)",
+            drop_tmp_sql: "DROP TABLE IF EXISTS processed_emails_new",
+            create_new_sql: r#"
+                CREATE TABLE processed_emails_new (
+                    user_id TEXT NOT NULL DEFAULT 'default_user',
+                    message_id TEXT NOT NULL,
+                    broker TEXT,
+                    subject TEXT,
+                    email_date TEXT,
+                    tx_count INTEGER DEFAULT 0,
+                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                    PRIMARY KEY (user_id, message_id)
+                )
+            "#,
+            copy_with_user_sql: r#"
+                INSERT OR IGNORE INTO processed_emails_new
+                    (user_id, message_id, broker, subject, email_date, tx_count, created_at)
+                SELECT COALESCE(NULLIF(TRIM(user_id), ''), 'default_user'),
+                       message_id, broker, subject, email_date, tx_count, created_at
+                FROM processed_emails
+            "#,
+            copy_default_user_sql: r#"
+                INSERT OR IGNORE INTO processed_emails_new
+                    (user_id, message_id, broker, subject, email_date, tx_count, created_at)
+                SELECT 'default_user',
+                       message_id, broker, subject, email_date, tx_count, created_at
+                FROM processed_emails
+            "#,
+            drop_old_sql: "DROP TABLE processed_emails",
+            rename_sql: "ALTER TABLE processed_emails_new RENAME TO processed_emails",
+        },
+    )
+    .await?;
+
+    rebuild_cache_table_if_needed(
+        pool,
+        &CacheTableMigrationSpec {
+            pragma_sql: "PRAGMA table_info(processed_attachments)",
+            drop_tmp_sql: "DROP TABLE IF EXISTS processed_attachments_new",
+            create_new_sql: r#"
+                CREATE TABLE processed_attachments_new (
+                    user_id TEXT NOT NULL DEFAULT 'default_user',
+                    file_hash TEXT NOT NULL,
+                    filename TEXT,
+                    tx_count INTEGER DEFAULT 0,
+                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                    PRIMARY KEY (user_id, file_hash)
+                )
+            "#,
+            copy_with_user_sql: r#"
+                INSERT OR IGNORE INTO processed_attachments_new
+                    (user_id, file_hash, filename, tx_count, created_at)
+                SELECT COALESCE(NULLIF(TRIM(user_id), ''), 'default_user'),
+                       file_hash, filename, tx_count, created_at
+                FROM processed_attachments
+            "#,
+            copy_default_user_sql: r#"
+                INSERT OR IGNORE INTO processed_attachments_new
+                    (user_id, file_hash, filename, tx_count, created_at)
+                SELECT 'default_user',
+                       file_hash, filename, tx_count, created_at
+                FROM processed_attachments
+            "#,
+            drop_old_sql: "DROP TABLE processed_attachments",
+            rename_sql: "ALTER TABLE processed_attachments_new RENAME TO processed_attachments",
+        },
+    )
+    .await?;
+
+    let already_done: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM schema_migrations WHERE name = 'processed_cache_default_user_backfill_v1'",
+    )
+    .fetch_optional(pool)
+    .await?;
+
+    if already_done.is_some() {
+        return Ok(());
+    }
+
+    let default_user_has_tx: i64 = sqlx::query_scalar(
+        r#"
+        SELECT EXISTS(
+            SELECT 1 FROM transactions WHERE user_id = 'default_user'
+            UNION ALL
+            SELECT 1 FROM pending_transactions WHERE user_id = 'default_user'
+        )
+        "#,
+    )
+    .fetch_one(pool)
+    .await?;
+
+    let real_users: Vec<String> = sqlx::query_scalar(
+        r#"
+        SELECT DISTINCT user_id FROM transactions
+        WHERE TRIM(COALESCE(user_id, '')) != '' AND user_id != 'default_user'
+        UNION
+        SELECT DISTINCT user_id FROM pending_transactions
+        WHERE TRIM(COALESCE(user_id, '')) != '' AND user_id != 'default_user'
+        "#,
+    )
+    .fetch_all(pool)
+    .await?;
+
+    if default_user_has_tx == 0 && real_users.len() == 1 {
+        let sole_user = &real_users[0];
+        let mut tx = pool.begin().await?;
+        sqlx::query(
+            r#"
+            INSERT OR IGNORE INTO processed_emails
+                (user_id, message_id, broker, subject, email_date, tx_count, created_at)
+            SELECT ?1, message_id, broker, subject, email_date, tx_count, created_at
+            FROM processed_emails
+            WHERE user_id = 'default_user'
+            "#,
+        )
+        .bind(sole_user)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query("DELETE FROM processed_emails WHERE user_id = 'default_user'")
+            .execute(&mut *tx)
+            .await?;
+
+        sqlx::query(
+            r#"
+            INSERT OR IGNORE INTO processed_attachments
+                (user_id, file_hash, filename, tx_count, created_at)
+            SELECT ?1, file_hash, filename, tx_count, created_at
+            FROM processed_attachments
+            WHERE user_id = 'default_user'
+            "#,
+        )
+        .bind(sole_user)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query("DELETE FROM processed_attachments WHERE user_id = 'default_user'")
+            .execute(&mut *tx)
+            .await?;
+
+        sqlx::query(
+            "INSERT OR IGNORE INTO schema_migrations (name) VALUES ('processed_cache_default_user_backfill_v1')",
+        )
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+    } else {
+        // ข้ามการย้ายหาก default_user มีธุรกรรมของตัวเอง (โหมด dev), ไม่มีผู้ใช้จริง, หรือมีผู้ใช้หลายคน
+        // และบันทึก marker ตั้งแต่วันแรกเพื่อไม่ให้ผู้ใช้คนถัดไปรับ cache เดิมไปโดยไม่ได้ตั้งใจ
+        sqlx::query(
+            "INSERT OR IGNORE INTO schema_migrations (name) VALUES ('processed_cache_default_user_backfill_v1')",
+        )
+        .execute(pool)
+        .await?;
+    }
+
+    Ok(())
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum SellMigrationDecision {
+    Convert(Decimal),
+    AmbiguousGrossOnly,
+    Skip,
+}
+
+fn evaluate_legacy_sell_row(
+    units: Decimal,
+    unit_price: Decimal,
+    fee: Decimal,
+    stored_total: Decimal,
+) -> SellMigrationDecision {
+    if fee <= Decimal::ZERO || units <= Decimal::ZERO || unit_price <= Decimal::ZERO {
+        return SellMigrationDecision::Skip;
+    }
+    let tol = Decimal::new(5, 2); // 0.05 บาท
+    let net = Transaction::compute_total_amount(&TransactionType::Sell, units, unit_price, fee)
+        .round_dp(2);
+    let old_with_fee =
+        Transaction::compute_total_amount(&TransactionType::Buy, units, unit_price, fee)
+            .round_dp(2);
+
+    // แปลงเฉพาะแถวที่ตรงสูตรเก่าชัดเจน (units * unit_price + fee) และยังไม่เท่ากับ net
+    if (stored_total - old_with_fee).abs() <= tol && (stored_total - net).abs() > tol {
+        return SellMigrationDecision::Convert(net);
+    }
+
+    // แถวที่ stored_total ≈ units * unit_price มีความกำกวมกับกรณีที่ unit_price ถูกคำนวณย้อนกลับ (net/units)
+    // จึงข้ามการหักค่าธรรมเนียมอัตโนมัติเพื่อไม่ให้หักซ้ำกับยอดสุทธิ
+    let gross = (units * unit_price).round_dp(2);
+    if (stored_total - gross).abs() <= tol && (stored_total - net).abs() > tol {
+        return SellMigrationDecision::AmbiguousGrossOnly;
+    }
+
+    SellMigrationDecision::Skip
+}
+
+/// แปลงแถว SELL เดิมที่มี fee > 0 ให้ total_amount เป็นยอดสุทธิ (max(0, units * price - fee)) แบบครั้งเดียว
+async fn migrate_sell_net_proceeds_v1(
+    pool: &DbPool,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let already_done: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM schema_migrations WHERE name = 'sell_net_proceeds_v1'",
+    )
+    .fetch_optional(pool)
+    .await?;
+
+    if already_done.is_some() {
+        return Ok(());
+    }
+
+    let mut tx = pool.begin().await?;
+
+    // Audit table so any converted row in sell_net_proceeds_v1 can be inspected or rolled back per row
+    sqlx::query(
+        r#"
+        CREATE TABLE IF NOT EXISTS migration_audit_sell_net_proceeds_v1 (
+            id TEXT PRIMARY KEY,
+            table_name TEXT NOT NULL,
+            row_id TEXT NOT NULL,
+            old_total_amount TEXT NOT NULL,
+            new_total_amount TEXT NOT NULL,
+            old_idempotency_key TEXT,
+            new_idempotency_key TEXT,
+            migrated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+        )
+        "#,
+    )
+    .execute(&mut *tx)
+    .await?;
+
+    let tx_rows = sqlx::query(
+        r#"
+        SELECT id, user_id, idempotency_key, proj_id, fund_abbr, platform,
+               trans_type, trans_date, units, unit_price, total_amount, fee, note
+        FROM transactions
+        WHERE CAST(COALESCE(NULLIF(TRIM(fee), ''), '0') AS REAL) > 0
+        "#,
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+
+    for row in tx_rows {
+        let trans_type_str: String = row.get("trans_type");
+        if TransactionType::try_from_str(&trans_type_str) != Ok(TransactionType::Sell) {
+            continue;
+        }
+        let id: String = row.get("id");
+        let fund_abbr: Option<String> = row.get("fund_abbr");
+        let trans_date: String = row.get("trans_date");
+        let units = Decimal::from_str(row.get::<&str, _>("units")).unwrap_or(Decimal::ZERO);
+        let unit_price =
+            Decimal::from_str(row.get::<&str, _>("unit_price")).unwrap_or(Decimal::ZERO);
+        let stored_total =
+            Decimal::from_str(row.get::<&str, _>("total_amount")).unwrap_or(Decimal::ZERO);
+        let fee = Decimal::from_str(row.get::<&str, _>("fee")).unwrap_or(Decimal::ZERO);
+
+        match evaluate_legacy_sell_row(units, unit_price, fee, stored_total) {
+            SellMigrationDecision::Convert(net) => {
+                let existing_key: Option<String> = row.get("idempotency_key");
+                let user_id: String = row.get("user_id");
+                let new_key = if let Some(ref orig_key) = existing_key {
+                    let platform: String = row.get("platform");
+                    let proj_id: String = row.get("proj_id");
+                    let note: Option<String> = row.get("note");
+                    let base_key = Transaction::compute_idempotency_key(
+                        &user_id,
+                        &platform,
+                        &proj_id,
+                        fund_abbr.as_deref(),
+                        &trans_date,
+                        TransactionType::Sell.as_str(),
+                        &units,
+                        &net,
+                        note.as_deref(),
+                    );
+                    let dup_suffix = orig_key.find(":dup:").map(|pos| &orig_key[pos..]).unwrap_or("");
+                    let candidate_key = format!("{}{}", base_key, dup_suffix);
+
+                    let collision: Option<i64> = sqlx::query_scalar(
+                        "SELECT 1 FROM transactions WHERE user_id = ?1 AND idempotency_key = ?2 AND id != ?3 LIMIT 1",
+                    )
+                    .bind(&user_id)
+                    .bind(&candidate_key)
+                    .bind(&id)
+                    .fetch_optional(&mut *tx)
+                    .await?;
+
+                    if collision.is_some() {
+                        tracing::warn!(
+                            "sell_net_proceeds_v1: keeping original idempotency_key for tx {} due to key collision",
+                            id
+                        );
+                        None
+                    } else {
+                        Some(candidate_key)
+                    }
+                } else {
+                    None
+                };
+
+                sqlx::query(
+                    r#"
+                    INSERT OR IGNORE INTO migration_audit_sell_net_proceeds_v1
+                        (id, table_name, row_id, old_total_amount, new_total_amount, old_idempotency_key, new_idempotency_key)
+                    VALUES (?1, 'transactions', ?2, ?3, ?4, ?5, ?6)
+                    "#,
+                )
+                .bind(format!("tx:{}", id))
+                .bind(&id)
+                .bind(format!("{:.2}", stored_total))
+                .bind(format!("{:.2}", net))
+                .bind(&existing_key)
+                .bind(&new_key)
+                .execute(&mut *tx)
+                .await?;
+
+                sqlx::query(
+                    "UPDATE transactions SET total_amount = ?1, idempotency_key = COALESCE(?2, idempotency_key) WHERE id = ?3",
+                )
+                .bind(format!("{:.2}", net))
+                .bind(new_key)
+                .bind(&id)
+                .execute(&mut *tx)
+                .await?;
+            }
+            SellMigrationDecision::AmbiguousGrossOnly => {
+                tracing::warn!(
+                    "sell_net_proceeds_v1: skipped ambiguous SELL tx {} ({} on {}) where total_amount matches gross units*price",
+                    id,
+                    fund_abbr.as_deref().unwrap_or("-"),
+                    trans_date
+                );
+            }
+            SellMigrationDecision::Skip => {}
+        }
+    }
+
+    let pending_rows = sqlx::query(
+        r#"
+        SELECT id, fund_abbr, trans_date, trans_type, units, unit_price, total_amount, fee
+        FROM pending_transactions
+        WHERE CAST(COALESCE(NULLIF(TRIM(fee), ''), '0') AS REAL) > 0
+        "#,
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+
+    for row in pending_rows {
+        let trans_type_str: String = row.get("trans_type");
+        if TransactionType::try_from_str(&trans_type_str) != Ok(TransactionType::Sell) {
+            continue;
+        }
+        let id: String = row.get("id");
+        let fund_abbr: Option<String> = row.get("fund_abbr");
+        let trans_date: String = row.get("trans_date");
+        let units = Decimal::from_str(row.get::<&str, _>("units")).unwrap_or(Decimal::ZERO);
+        let unit_price =
+            Decimal::from_str(row.get::<&str, _>("unit_price")).unwrap_or(Decimal::ZERO);
+        let stored_total =
+            Decimal::from_str(row.get::<&str, _>("total_amount")).unwrap_or(Decimal::ZERO);
+        let fee = Decimal::from_str(row.get::<&str, _>("fee")).unwrap_or(Decimal::ZERO);
+
+        match evaluate_legacy_sell_row(units, unit_price, fee, stored_total) {
+            SellMigrationDecision::Convert(net) => {
+                sqlx::query(
+                    r#"
+                    INSERT OR IGNORE INTO migration_audit_sell_net_proceeds_v1
+                        (id, table_name, row_id, old_total_amount, new_total_amount, old_idempotency_key, new_idempotency_key)
+                    VALUES (?1, 'pending_transactions', ?2, ?3, ?4, NULL, NULL)
+                    "#,
+                )
+                .bind(format!("pending:{}", id))
+                .bind(&id)
+                .bind(format!("{:.2}", stored_total))
+                .bind(format!("{:.2}", net))
+                .execute(&mut *tx)
+                .await?;
+
+                sqlx::query("UPDATE pending_transactions SET total_amount = ?1 WHERE id = ?2")
+                    .bind(format!("{:.2}", net))
+                    .bind(&id)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            SellMigrationDecision::AmbiguousGrossOnly => {
+                tracing::warn!(
+                    "sell_net_proceeds_v1: skipped ambiguous pending SELL {} ({} on {})",
+                    id,
+                    fund_abbr.as_deref().unwrap_or("-"),
+                    trans_date
+                );
+            }
+            SellMigrationDecision::Skip => {}
+        }
+    }
+
+    sqlx::query("INSERT OR IGNORE INTO schema_migrations (name) VALUES ('sell_net_proceeds_v1')")
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
 
     Ok(())
 }
@@ -690,4 +1213,411 @@ async fn seed_nav_backfill_progress(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn memory_single_conn_pool() -> DbPool {
+        let opts = SqliteConnectOptions::from_str("sqlite::memory:")
+            .unwrap()
+            .foreign_keys(true);
+        SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(opts)
+            .await
+            .unwrap()
+    }
+
+    async fn seed_minimal_tx_tables(pool: &DbPool) {
+        sqlx::query(
+            r#"
+            CREATE TABLE transactions (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL DEFAULT 'default_user',
+                idempotency_key TEXT,
+                proj_id TEXT NOT NULL,
+                fund_abbr TEXT,
+                platform TEXT NOT NULL,
+                trans_type TEXT NOT NULL,
+                trans_date TEXT NOT NULL,
+                units TEXT NOT NULL,
+                unit_price TEXT NOT NULL,
+                total_amount TEXT NOT NULL,
+                fee TEXT NOT NULL DEFAULT '0.00',
+                note TEXT,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE TABLE pending_transactions (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL DEFAULT 'default_user',
+                sync_batch_id TEXT NOT NULL,
+                source_file TEXT NOT NULL,
+                source_email TEXT,
+                platform TEXT NOT NULL,
+                raw_fund_name TEXT NOT NULL,
+                proj_id TEXT,
+                fund_abbr TEXT,
+                fund_name_th TEXT,
+                fund_name_en TEXT,
+                match_confidence TEXT NOT NULL DEFAULT 'NONE',
+                trans_type TEXT NOT NULL,
+                trans_date TEXT NOT NULL,
+                units TEXT NOT NULL,
+                unit_price TEXT NOT NULL,
+                nav_source TEXT NOT NULL DEFAULT 'PDF',
+                total_amount TEXT NOT NULL,
+                fee TEXT NOT NULL DEFAULT '0.00',
+                note TEXT,
+                status TEXT NOT NULL DEFAULT 'PENDING',
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            );
+            "#,
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_migrate_processed_cache_pre_b5dd853_and_single_user_backfill() {
+        let pool = memory_single_conn_pool().await;
+        seed_minimal_tx_tables(&pool).await;
+        sqlx::query(
+            r#"
+            CREATE TABLE processed_emails (
+                message_id TEXT PRIMARY KEY,
+                broker TEXT,
+                subject TEXT,
+                email_date TEXT,
+                tx_count INTEGER DEFAULT 0,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE TABLE processed_attachments (
+                file_hash TEXT PRIMARY KEY,
+                filename TEXT,
+                tx_count INTEGER DEFAULT 0,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            );
+            INSERT INTO processed_emails (message_id, broker, subject, email_date, tx_count)
+            VALUES ('<msg-1@example.com>', 'KBANK', 'Confirm', '2026-01-01', 1);
+            INSERT INTO processed_attachments (file_hash, filename, tx_count)
+            VALUES ('hash-1', 'doc.pdf', 1);
+            INSERT INTO transactions (id, user_id, proj_id, platform, trans_type, trans_date, units, unit_price, total_amount)
+            VALUES ('tx-1', 'user_sole_1', 'M0001', 'KBANK', 'BUY', '2026-01-01', '100', '10', '1000');
+            "#,
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        create_tables(&pool).await.unwrap();
+        // Idempotent second call
+        create_tables(&pool).await.unwrap();
+
+        let email_user: String = sqlx::query_scalar(
+            "SELECT user_id FROM processed_emails WHERE message_id = '<msg-1@example.com>'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(email_user, "user_sole_1");
+
+        let att_user: String = sqlx::query_scalar(
+            "SELECT user_id FROM processed_attachments WHERE file_hash = 'hash-1'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(att_user, "user_sole_1");
+
+        // Second distinct user must be able to cache the exact same message_id & file_hash
+        sqlx::query(
+            "INSERT INTO processed_emails (user_id, message_id, broker, tx_count) VALUES ('user_other_2', '<msg-1@example.com>', 'KBANK', 1)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO processed_attachments (user_id, file_hash, filename, tx_count) VALUES ('user_other_2', 'hash-1', 'doc.pdf', 1)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_migrate_processed_cache_post_b5dd853_multi_user_does_not_leak() {
+        let pool = memory_single_conn_pool().await;
+        seed_minimal_tx_tables(&pool).await;
+        sqlx::query(
+            r#"
+            CREATE TABLE processed_emails (
+                message_id TEXT PRIMARY KEY,
+                broker TEXT,
+                subject TEXT,
+                email_date TEXT,
+                tx_count INTEGER DEFAULT 0,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                user_id TEXT NOT NULL DEFAULT 'default_user'
+            );
+            CREATE TABLE processed_attachments (
+                file_hash TEXT PRIMARY KEY,
+                filename TEXT,
+                tx_count INTEGER DEFAULT 0,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                user_id TEXT NOT NULL DEFAULT 'default_user'
+            );
+            INSERT INTO processed_emails (message_id, broker, user_id)
+            VALUES ('<msg-shared@example.com>', 'TTB', 'default_user');
+            INSERT INTO processed_attachments (file_hash, filename, user_id)
+            VALUES ('hash-shared', 'shared.pdf', 'default_user');
+            INSERT INTO transactions (id, user_id, proj_id, platform, trans_type, trans_date, units, unit_price, total_amount)
+            VALUES
+                ('tx-a', 'user_a', 'M0001', 'TTB', 'BUY', '2026-01-01', '10', '10', '100'),
+                ('tx-b', 'user_b', 'M0001', 'TTB', 'BUY', '2026-01-02', '10', '10', '100');
+            "#,
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        create_tables(&pool).await.unwrap();
+
+        let retained_user: String = sqlx::query_scalar(
+            "SELECT user_id FROM processed_emails WHERE message_id = '<msg-shared@example.com>'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(retained_user, "default_user");
+
+        // Both user_a and user_b can insert the same message_id without PK collision
+        for u in ["user_a", "user_b"] {
+            sqlx::query(
+                "INSERT INTO processed_emails (user_id, message_id, broker, tx_count) VALUES (?1, '<msg-shared@example.com>', 'TTB', 1)",
+            )
+            .bind(u)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn test_migrate_sell_net_proceeds_v1_idempotent() {
+        let pool = memory_single_conn_pool().await;
+        seed_minimal_tx_tables(&pool).await;
+        sqlx::query(
+            r#"
+            INSERT INTO transactions (id, user_id, idempotency_key, proj_id, fund_abbr, platform, trans_type, trans_date, units, unit_price, total_amount, fee)
+            VALUES
+                ('sell-old-buy-formula', 'u1', 'old-key-1', 'M0001', 'FUND-A', 'KBANK', 'SELL', '2026-02-01', '100', '10', '1050.00', '50.00'),
+                ('sell-ambiguous-gross-only', 'u1', 'old-key-2', 'M0001', 'FUND-A', 'KBANK', 'SELL', '2026-02-02', '1000', '49.95', '49950.00', '50.00'),
+                ('sell-already-net', 'u1', 'old-key-3', 'M0001', 'FUND-A', 'KBANK', 'SELL', '2026-02-03', '100', '10', '950.00', '50.00'),
+                ('buy-with-fee', 'u1', 'old-key-4', 'M0001', 'FUND-A', 'KBANK', 'BUY', '2026-01-01', '100', '10', '1050.00', '50.00');
+            INSERT INTO pending_transactions (id, user_id, sync_batch_id, source_file, platform, raw_fund_name, trans_type, trans_date, units, unit_price, total_amount, fee)
+            VALUES
+                ('pend-sell-old-buy', 'u1', 'b1', 'f.pdf', 'TTB', 'FUND-A', 'SELL', '2026-02-04', '200', '12.5', '2525.00', '25.00'),
+                ('pend-sell-ambiguous', 'u1', 'b1', 'f2.pdf', 'TTB', 'FUND-A', 'SELL', '2026-02-05', '200', '12.5', '2500.00', '25.00');
+            "#,
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        create_tables(&pool).await.unwrap();
+        // Run twice to verify idempotency
+        create_tables(&pool).await.unwrap();
+
+        let get_tx_amt = |id: &'static str| {
+            let p = pool.clone();
+            async move {
+                sqlx::query_scalar::<_, String>("SELECT total_amount FROM transactions WHERE id = ?1")
+                    .bind(id)
+                    .fetch_one(&p)
+                    .await
+                    .unwrap()
+            }
+        };
+
+        // Only unambiguous gross + fee row is converted
+        assert_eq!(get_tx_amt("sell-old-buy-formula").await, "950.00");
+        // Ambiguous gross-matching row (which matches back-computed net/units price) is NOT double-subtracted
+        assert_eq!(get_tx_amt("sell-ambiguous-gross-only").await, "49950.00");
+        assert_eq!(get_tx_amt("sell-already-net").await, "950.00");
+        assert_eq!(get_tx_amt("buy-with-fee").await, "1050.00");
+
+        let pending_old_buy: String = sqlx::query_scalar(
+            "SELECT total_amount FROM pending_transactions WHERE id = 'pend-sell-old-buy'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(pending_old_buy, "2475.00");
+
+        let pending_ambig: String = sqlx::query_scalar(
+            "SELECT total_amount FROM pending_transactions WHERE id = 'pend-sell-ambiguous'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(pending_ambig, "2500.00");
+
+        let updated_key: String = sqlx::query_scalar(
+            "SELECT idempotency_key FROM transactions WHERE id = 'sell-old-buy-formula'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_ne!(updated_key, "old-key-1");
+
+        // Verify alias 'RED' uses canonical 'SELL' when recomputing idempotency_key
+        let pool_alias = memory_single_conn_pool().await;
+        seed_minimal_tx_tables(&pool_alias).await;
+        sqlx::query(
+            r#"
+            INSERT INTO transactions (id, user_id, idempotency_key, proj_id, fund_abbr, platform, trans_type, trans_date, units, unit_price, total_amount, fee)
+            VALUES ('sell-red-alias', 'u1', 'old-red-key', 'M0001', 'FUND-A', 'KBANK', 'RED', '2026-02-01', '100', '10', '1050.00', '50.00');
+            "#,
+        )
+        .execute(&pool_alias)
+        .await
+        .unwrap();
+        create_tables(&pool_alias).await.unwrap();
+        let red_updated_key: String = sqlx::query_scalar(
+            "SELECT idempotency_key FROM transactions WHERE id = 'sell-red-alias'",
+        )
+        .fetch_one(&pool_alias)
+        .await
+        .unwrap();
+        let expected_sell_key = Transaction::compute_idempotency_key(
+            "u1",
+            "KBANK",
+            "M0001",
+            Some("FUND-A"),
+            "2026-02-01",
+            "SELL",
+            &Decimal::from_str("100").unwrap(),
+            &Decimal::from_str("950.00").unwrap(),
+            None,
+        );
+        assert_eq!(red_updated_key, expected_sell_key);
+    }
+
+    #[tokio::test]
+    async fn test_migrate_sell_preserves_dup_suffix_and_handles_unique_collision() {
+        let pool = memory_single_conn_pool().await;
+        seed_minimal_tx_tables(&pool).await;
+        sqlx::query(
+            "CREATE UNIQUE INDEX idx_trans_idempotency ON transactions(user_id, idempotency_key)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let existing_net_key = Transaction::compute_idempotency_key(
+            "u1",
+            "KBANK",
+            "M0001",
+            Some("FUND-A"),
+            "2026-02-10",
+            "SELL",
+            &Decimal::from_str("100").unwrap(),
+            &Decimal::from_str("950.00").unwrap(),
+            None,
+        );
+
+        sqlx::query(
+            r#"
+            INSERT INTO transactions (id, user_id, idempotency_key, proj_id, fund_abbr, platform, trans_type, trans_date, units, unit_price, total_amount, fee)
+            VALUES
+                ('sell-net-orig', 'u1', ?1, 'M0001', 'FUND-A', 'KBANK', 'SELL', '2026-02-10', '100', '10', '950.00', '50.00'),
+                ('sell-dup-1', 'u1', 'legacy-base:dup:1111', 'M0001', 'FUND-A', 'KBANK', 'SELL', '2026-02-10', '100', '10', '1050.00', '50.00'),
+                ('sell-dup-2', 'u1', 'legacy-base:dup:2222', 'M0001', 'FUND-A', 'KBANK', 'SELL', '2026-02-10', '100', '10', '1050.00', '50.00'),
+                ('sell-colliding-plain', 'u1', 'legacy-colliding-key', 'M0001', 'FUND-A', 'KBANK', 'SELL', '2026-02-10', '100', '10', '1050.00', '50.00');
+            "#,
+        )
+        .bind(&existing_net_key)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        // Must NOT error at startup despite two :dup: rows and an existing row owning existing_net_key
+        create_tables(&pool).await.unwrap();
+
+        let key1: String = sqlx::query_scalar(
+            "SELECT idempotency_key FROM transactions WHERE id = 'sell-dup-1'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let key2: String = sqlx::query_scalar(
+            "SELECT idempotency_key FROM transactions WHERE id = 'sell-dup-2'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let key_col: String = sqlx::query_scalar(
+            "SELECT idempotency_key FROM transactions WHERE id = 'sell-colliding-plain'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        assert!(key1.ends_with(":dup:1111"), "expected :dup:1111 in {}", key1);
+        assert!(key2.ends_with(":dup:2222"), "expected :dup:2222 in {}", key2);
+        // Colliding plain row keeps its original non-colliding key
+        assert_eq!(key_col, "legacy-colliding-key");
+    }
+
+    #[tokio::test]
+    async fn test_migrate_processed_cache_skips_when_default_user_has_tx_and_marks_empty_db() {
+        // Case 1: default_user has its own transactions (dev auth) alongside 1 Clerk user -> never reassign dev cache
+        let pool = memory_single_conn_pool().await;
+        seed_minimal_tx_tables(&pool).await;
+        sqlx::query(
+            r#"
+            CREATE TABLE processed_emails (
+                message_id TEXT PRIMARY KEY,
+                broker TEXT, subject TEXT, email_date TEXT, tx_count INTEGER DEFAULT 0,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE TABLE processed_attachments (
+                file_hash TEXT PRIMARY KEY,
+                filename TEXT, tx_count INTEGER DEFAULT 0,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            );
+            INSERT INTO processed_emails (message_id, broker) VALUES ('<dev@x>', 'KBANK');
+            INSERT INTO transactions (id, user_id, proj_id, platform, trans_type, trans_date, units, unit_price, total_amount)
+            VALUES
+                ('dev-tx', 'default_user', 'M0001', 'KBANK', 'BUY', '2026-01-01', '10', '10', '100'),
+                ('clerk-tx', 'user_clerk_1', 'M0001', 'KBANK', 'BUY', '2026-01-02', '10', '10', '100');
+            "#,
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        create_tables(&pool).await.unwrap();
+        let owner: String = sqlx::query_scalar(
+            "SELECT user_id FROM processed_emails WHERE message_id = '<dev@x>'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(owner, "default_user");
+
+        // Case 2: empty DB marks backfill complete immediately so a future Clerk user does not steal dev cache
+        let empty_pool = init_db("sqlite::memory:").await.unwrap();
+        let marker: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 FROM schema_migrations WHERE name = 'processed_cache_default_user_backfill_v1'",
+        )
+        .fetch_optional(&empty_pool)
+        .await
+        .unwrap();
+        assert_eq!(marker, Some(1));
+    }
 }

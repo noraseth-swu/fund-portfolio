@@ -563,6 +563,10 @@ export const translations = {
     navSourceHistory: 'NAV วันที่ทำรายการ',
     navSourceLatest: 'NAV ล่าสุด',
     navSourcePdf: 'จาก PDF',
+    amountMismatchShort: 'ไม่ตรงคำนวณ ({expected})',
+    amountMismatchTooltip: 'ยอดจาก statement ไม่ตรงกับยอดคำนวณ {expected} บาท โปรดตรวจสอบจำนวนหน่วย ราคา และค่าธรรมเนียม',
+    txTypeUnknownBadge: 'ไม่ระบุ (เลือก)',
+    unknownTxTypeCommitBlocked: 'กรุณาเลือกประเภทธุรกรรม (BUY / SELL / DIVIDEND) สำหรับรายการที่ไม่รู้จักก่อนยืนยัน',
     deleteThisItemTooltip: 'ลบรายการนี้',
     selectedOutOfTotalPrefix: 'เลือกอยู่',
     selectedOutOfTotalMiddle: 'จาก',
@@ -1346,6 +1350,10 @@ export const translations = {
     navSourceHistory: 'NAV on Trade Date',
     navSourceLatest: 'Latest NAV',
     navSourcePdf: 'From PDF',
+    amountMismatchShort: 'Mismatch ({expected})',
+    amountMismatchTooltip: 'Statement total differs from calculated {expected} THB. Please verify units, price, and fee.',
+    txTypeUnknownBadge: 'Unknown (Select)',
+    unknownTxTypeCommitBlocked: 'Please select a valid transaction type (BUY / SELL / DIVIDEND) for UNKNOWN rows before committing.',
     deleteThisItemTooltip: 'Delete this item',
     selectedOutOfTotalPrefix: 'Selected',
     selectedOutOfTotalMiddle: 'of',
@@ -1641,6 +1649,10 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
     </I18nContext.Provider>
   );
 };
+
+export const THAI_BUY_TYPE_ALIASES = ['ซื้อ'] as const;
+export const THAI_SELL_TYPE_ALIASES = ['ขาย', 'ขายคืน'] as const;
+export const THAI_DIVIDEND_TYPE_ALIASES = ['ปันผล'] as const;
 
 export function useI18n(): I18nContextType {
   return useContext(I18nContext);

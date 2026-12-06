@@ -205,39 +205,35 @@ flowchart TD
 
 ### Slice 39: Security Hardening & Financial Calculation Correctness (จาก Full-Project Code Review 2026-12-06 — รายละเอียดใน [tasks/todo.md](file:///d:/git/fund-portfolio/tasks/todo.md))
 **ต้องทำก่อนงานอื่นทั้งหมด** เพราะระบบเปิดบนอินเทอร์เน็ตผ่าน Cloudflare Tunnel และตัวเลขพอร์ตบางส่วนผิด ซึ่งขัดกับสมมติฐาน "Reconcile ตรง 100%" ที่ Phase 3 ใช้เป็นฐาน
-1. **[x] 39.1 (Critical) Authentication bypass**
+1. **[ ] 39.1 (Critical) Authentication bypass** *(ยังค้าง Phase B)*
    - **Issue:** backend เชื่อ `X-User-Id` จาก client และไม่ตรวจลายเซ็น JWT ใครก็อ่าน/แก้/ลบข้อมูลของผู้ใช้อื่นได้
-   - **Solution:** ตรวจ JWT ด้วย JWKS ของ Clerk, ตัด `X-User-Id`/`default_user` ใน production, จำกัด CORS (ระหว่างนี้เปิด Cloudflare Access บังหน้า)
-2. **[x] 39.2 (Critical) หุ้นสหรัฐฯ ที่ ticker ขึ้นต้นด้วย M ถูกนับเป็นกองทุน** มูลค่าหาย ~97% → แยกด้วยรูปแบบ proj_id ของ SEC แทนตัวอักษรแรก
-3. **[x] 39.3 (Critical) รายการ SELL คิดค่าธรรมเนียมผิดทิศ** Realized P/L สูงเกินจริง → ใช้สูตร `units*price - fee` สำหรับ SELL ให้ตรงกับ engine
-4. **[x] 39.4 (Critical) รายการซ้ำถูกทิ้งเงียบๆ แต่ขึ้นว่าบันทึกสำเร็จ** → ตอบ 409 หรือเช็ค `inserted` แล้วถามผู้ใช้
-5. **[x] 39.5–39.11 (High)**
-   - ประเภทรายการที่ไม่รู้จักถูกนับเป็น BUY
-   - ค่าลับของ harvester อยู่ใน argv
-   - Email Sync ไม่แยกตามผู้ใช้
-   - วันที่ UTC ก่อน 07:00 น.
-   - เพดาน Thai ESGX
-   - เพดาน PVD 15%
-   - `update_transaction` ชน UNIQUE
-6. **[x] 39.12 (Rule) การคำนวณภาษีใช้ `f64`** → ย้ายไป `rust_decimal::Decimal`
+   - **Remaining (Phase B):** จำกัดอัตราการดึง JWKS จาก Clerk เมื่อเจอ `kid` แปลก, บังคับตรวจ `iss`/`azp`, และเพิ่มเทส RS256 + `exp` จริง
+2. **[x] 39.2 (Critical) หุ้นสหรัฐฯ ที่ ticker ขึ้นต้นด้วย M ถูกนับเป็นกองทุน** มูลค่าหาย ~97% → แยกด้วยรูปแบบ `proj_id` ของ SEC แทนตัวอักษรแรก
+3. **[ ] 39.3 (Critical) รายการ SELL คิดค่าธรรมเนียมผิดทิศ** *(Phase A แก้ backend/harvester/CSV/Review queue + Golden Rule + migration `sell_net_proceeds_v1` สำหรับแถว `units*price + fee` แล้ว; ยังค้าง: `TransactionModal.tsx` แสดงยอดรวมฝั่ง SELL ใน Phase B, ตรวจแถว `SELL` กำกวม `stored_total == units*price` ที่มี `fee > 0` ด้วยมือหากมีใน log, และสำรอง `portfolio.db` บน homelab ก่อน deploy)*
+4. **[ ] 39.4 (Critical) รายการซ้ำถูกทิ้งเงียบๆ แต่ขึ้นว่าบันทึกสำเร็จ** *(เหลือแก้กล่องเตือนรายการซ้ำขึ้นซ้ำสองกล่องใน `TransactionModal.tsx` — Phase B)*
+5. **[ ] 39.5–39.11 (High)** *(คืบหน้าบางส่วน; 39.7, 39.8–39.10 ผ่านแล้ว)*
+   - `[ ]` 39.5: ประเภทรายการที่ไม่รู้จักถูกนับเป็น BUY *(รอตรวจยืนยันครบทุก path)*
+   - `[ ]` 39.6: ค่าลับของ harvester อยู่ใน argv *(รอตรวจยืนยันครบทุก path)*
+   - `[x]` 39.7: Email Sync & Cache (`processed_emails`/`processed_attachments` composite PK `(user_id, key)` + backfill เฉพาะ single-user ใน Phase A)
+   - `[x]` 39.8: วันที่ UTC ก่อน 07:00 น. (ใช้ `todayLocalISO()` แล้ว)
+   - `[x]` 39.9: เพดาน Thai ESGX แยก
+   - `[x]` 39.10: เพดาน PVD 15%
+   - `[ ]` 39.11: `update_transaction` ชน UNIQUE *(รอตรวจยืนยัน)*
+6. **[ ] 39.12 (Rule) การคำนวณภาษีใช้ `f64`** *(ย้ายตัวคำนวณขั้นภาษีแล้ว แต่ struct และ API ยังเป็น `f64` 192 จุด — Phase C)*
 
 ### Slice 40: UI/UX & Accessibility Overhaul (จาก Full-Project UI/UX Review 2026-12-06 — รายละเอียดใน [tasks/todo.md](file:///d:/git/fund-portfolio/tasks/todo.md))
 ทำหลัง Slice 39 ควรทำก่อนหรือคู่กับ Phase 3 เพื่อให้กราฟและหน้าใหม่ใช้คอมโพเนนต์กลางชุดเดียวกัน
-1. **[x] A. ปัญหาร่วมทั้งแอป (40.1–40.8)**
-   - **Issue:** modal 12 ตัวไม่รองรับ Esc/focus trap, การลบไม่สม่ำเสมอ (`confirm()`/`alert()`/ไม่ถาม), ตัวอักษร 8–10px 68 จุด, ไม่มี focus indicator, ปุ่มไอคอนเล็กกว่า 44px, ข้อความยังไม่ผ่าน i18n, ธีมสว่างพึ่ง CSS override, animation กะพริบตลอด
-   - **Solution:** สร้าง `<Modal>` และ `useConfirm()` กลาง, กำหนดขนาดตัวอักษร/focus ring/ขนาดปุ่มขั้นต่ำ, ย้ายไปใช้คู่คลาส `dark:`, เคารพ `prefers-reduced-motion`
-2. **[x] B. Navigation (40.9–40.11)**
-   - **Issue:** หน้าปัจจุบันไม่อยู่ใน URL (refresh/Back หลุด), header ล้นบนมือถือ, การ์ดแพลตฟอร์มกด Tab ไม่ถึง
-   - **Solution:** hash route, ปรับ header/bottom tab บนมือถือ, ใช้ `<button aria-pressed>` และ `aria-current`
+1. **[ ] A. ปัญหาร่วมทั้งแอป (40.1–40.8)** *(ยังไม่ครบ — Phase B/C)*
+   - **Remaining:** `40.1` (`<Modal>` กลางใช้เฉพาะ `TransactionHistoryModal`, อีก 10 modal ยังเป็น `fixed inset-0` และมีบั๊ก Esc/Tab ซ้อนกล่องยืนยันใน `Modal.tsx`), `40.3` (ตัวอักษรเล็กเหลือ 65 จุด), `40.4` (`focus-visible` 8 จาก `outline-none` 34 จุด), `40.5` (ปุ่ม 44px), `40.6` (fallback EN 29 จุด), `40.8` (`animate-pulse` ใน `App.tsx`)
+2. **[ ] B. Navigation (40.9–40.11)** *(40.9 hash route ครบแล้ว; 40.10–40.11 รอตรวจยืนยัน)*
 3. **[x] C. แต่ละหน้า (40.12–40.14)**
-   - **Issue:** Review Queue เลือกทุกรายการไว้ก่อน, Fund Explorer ดึง 20,000 แถว, หน้าประวัติไม่แบ่งหน้า
-   - **Solution:** เลือกไว้เฉพาะ `EXACT`, ตัดตัวเลือก "ทั้งหมด" หรือ virtualize, แบ่งหน้า
-4. **[x] D. หน้าภาษีเงินเดือน (40.15–40.24)**
-   - **Issue:** ตารางกระพริบตอนพิมพ์โบนัส, checkbox ชื่อซ้ำทำงานต่างกัน, dropzone ลากวางไม่ได้, ฟอร์มเพิ่ม/แก้ไขสับสน, ช่องเดือนไม่ validate, ปีภาษีฮาร์ดโค้ด, แก้ค่าลดหย่อนได้สองที่
-   - **Solution:** debounce + โหลดเฉพาะ summary, รวม checkbox, รองรับ drag & drop, แยกหัวข้อฟอร์ม, `<input type="month">`, คำนวณปีจากวันปัจจุบัน, เหลือที่แก้ค่าลดหย่อนที่เดียว
+   - **Done:** เลือกไว้เฉพาะ `EXACT`, ตัดตัวเลือกดึง 20,000 แถวใน Fund Explorer, แบ่งหน้าละ 100 รายการในหน้าประวัติ
+4. **[ ] D. หน้าภาษีเงินเดือน (40.15–40.24)** *(รองรับ Drag & drop, `type="month"`, คำนวณปีภาษีปัจจุบัน, `scrollIntoView` แล้ว; ยังติดบั๊ก stale closure `loadAll` ใน `PayrollTaxPage.tsx` — Phase B)*
 
 ### ต่อยอดหลัง Slice 37–40
-1. **ต่อยอดสู่ Phase 3 (Portfolio Analytics):**
+1. **[ ] Slice 41 (Next Priority before Phase 3): Explicit `entry_origin` (`STATEMENT` / `MANUAL`) & `amount_basis` (`NET` / `GROSS` / `UNKNOWN`) Schema**
+   - เพิ่มคอลัมน์ `entry_origin` และ `amount_basis` ให้ทั้ง `pending_transactions` และ `transactions` เพื่อบันทึกแหล่งที่มาและฐานยอดเงินตรงๆ จาก parser/ฟอร์ม แทนการเดาจากตัวเลขหรือ `source_file` (ปิดช่องโหว่ edge cases ใน stale pending dedup และ statement-vs-manual editing ทั้งหมด)
+2. **ต่อยอดสู่ Phase 3 (Portfolio Analytics):**
    - **Milestone 3.1:** กราฟมูลค่าพอร์ตย้อนหลัง (`/api/portfolio/history`)
    - **Milestone 3.2:** Asset Allocation Donut Chart แยกตาม **Region / Theme / FX Hedge** โดยใช้ข้อมูลจาก `fund_metadata`
 

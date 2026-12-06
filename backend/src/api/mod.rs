@@ -60,8 +60,16 @@ pub fn create_router(state: Arc<AppState>) -> Router {
         ]);
 
     let mut router = Router::new()
-        // Health check
+        // Health check & shared metadata
         .route("/api/health", get(handlers::health_check))
+        .route(
+            "/api/health/migrations",
+            get(handlers::migration_health_check),
+        )
+        .route(
+            "/api/transaction-types",
+            get(handlers::get_transaction_types),
+        )
         .route("/api/debug/sentry-test", get(handlers::sentry_test_trigger))
         .route("/api/cron/status", get(handlers::get_cron_status))
         .route(

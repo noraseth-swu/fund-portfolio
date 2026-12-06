@@ -24,7 +24,8 @@ COPY backend/Cargo*.toml ./
 # Build dummy project to cache dependencies
 RUN mkdir src && echo "fn main() {}" > src/main.rs && cargo build --release && rm -rf src
 
-# Copy real backend source code
+# Copy real backend source code and config (needed for include_str! at compile time)
+COPY backend/config ./config
 COPY backend/src ./src
 RUN touch src/main.rs && cargo build --release
 

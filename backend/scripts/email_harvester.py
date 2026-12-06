@@ -104,6 +104,121 @@ def compute_idempotency_key(user_id, platform, proj_id, trans_date, trans_type, 
     raw = f"{user_id}|{platform}|{proj_id}|{trans_date}|{trans_type}|{u:.4f}|{amt:.2f}|{note or ''}"
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
+
+_TX_TYPES_CONFIG_PATH = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    "config",
+    "transaction_types.json",
+)
+
+
+def _load_transaction_type_alias_map():
+    cfg_path = _TX_TYPES_CONFIG_PATH
+    fallback = {
+        "BUY": ["BUY", "SUB", "SUBSCRIPTION", "SWITCH IN", "SWITCH_IN", "SWITCHING IN", "SWI", "PURCHASE", "ซื้อ"],
+        "SELL": ["SELL", "RED", "REDEMPTION", "REDEEM", "SWITCH OUT", "SWITCH_OUT", "SWITCHING OUT", "SWO", "TRANSFER OUT", "TRANSFER_OUT", "ขาย", "ขายคืน"],
+        "DIVIDEND": ["DIVIDEND", "DIV", "ปันผล"],
+    }
+    try:
+        with open(cfg_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except Exception:
+        data = fallback
+    alias_map = {}
+    for canonical, aliases in data.items():
+        canon_upper = str(canonical).strip().upper()
+        if canon_upper not in ("BUY", "SELL", "DIVIDEND"):
+            continue
+        alias_map[canon_upper] = canon_upper
+        for alias in (aliases or []):
+            alias_map[str(alias).strip().upper()] = canon_upper
+    return alias_map
+
+
+_TX_TYPE_ALIAS_MAP = _load_transaction_type_alias_map()
+
+
+def normalize_trans_type(trans_type):
+    key = str(trans_type or "").strip().upper()
+    return _TX_TYPE_ALIAS_MAP.get(key, "UNKNOWN")
+
+
+def compute_total_amount(trans_type, units, unit_price, fee=0.0):
+    u = safe_float(units, 0.0)
+    p = safe_float(unit_price, 0.0)
+    f = max(0.0, safe_float(fee, 0.0))
+    gross = u * p
+    kind = normalize_trans_type(trans_type)
+    if kind == "SELL":
+        return round(max(0.0, gross - f), 2)
+    if kind == "UNKNOWN":
+        return round(max(0.0, gross), 2)
+    return round(gross + f, 2)
+
+
+def _migrate_processed_cache_composite_pk(c):
+    """Rebuild processed_emails / processed_attachments to composite PK (user_id, key) inside a transaction."""
+    specs = (
+        (
+            "processed_emails",
+            """
+            CREATE TABLE processed_emails_new (
+                user_id TEXT NOT NULL DEFAULT 'default_user',
+                message_id TEXT NOT NULL,
+                broker TEXT,
+                subject TEXT,
+                email_date TEXT,
+                tx_count INTEGER DEFAULT 0,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (user_id, message_id)
+            )
+            """,
+            "message_id, broker, subject, email_date, tx_count, created_at",
+        ),
+        (
+            "processed_attachments",
+            """
+            CREATE TABLE processed_attachments_new (
+                user_id TEXT NOT NULL DEFAULT 'default_user',
+                file_hash TEXT NOT NULL,
+                filename TEXT,
+                tx_count INTEGER DEFAULT 0,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (user_id, file_hash)
+            )
+            """,
+            "file_hash, filename, tx_count, created_at",
+        ),
+    )
+    conn = c.connection
+    for table, create_new_sql, cols in specs:
+        c.execute(f"PRAGMA table_info({table})")
+        info = c.fetchall()
+        if not info:
+            continue
+        has_user = any(row[1] == "user_id" for row in info)
+        pk_cols = [row[1] for row in info if row[5] > 0]
+        if has_user and "user_id" in pk_cols and len(pk_cols) >= 2:
+            continue
+        tmp = f"{table}_new"
+        user_expr = "COALESCE(NULLIF(TRIM(user_id), ''), 'default_user')" if has_user else "'default_user'"
+        started_tx = False
+        if not conn.in_transaction:
+            conn.execute("BEGIN IMMEDIATE")
+            started_tx = True
+        try:
+            c.execute(f"DROP TABLE IF EXISTS {tmp}")
+            c.execute(create_new_sql)
+            c.execute(f"INSERT OR IGNORE INTO {tmp} (user_id, {cols}) SELECT {user_expr}, {cols} FROM {table}")
+            c.execute(f"DROP TABLE {table}")
+            c.execute(f"ALTER TABLE {tmp} RENAME TO {table}")
+            if started_tx:
+                conn.commit()
+        except Exception:
+            if started_tx:
+                conn.rollback()
+            raise
+
 def resolve_password_template(template, dob_day, dob_month, dob_year_ce, dob_year_be, national_id_last5, custom_pwd=""):
     """
     Dynamically resolve template variables against user credentials
@@ -389,13 +504,16 @@ def parse_html_table_kasikorn(html_body):
                         units = math.floor((total_amount / nav) * 10000) / 10000 if nav > 0 else 0
 
             if fund_code and total_amount > 0:
-                trans_type = "BUY"
-                type_hint = (cells[1] if len(cells) > 1 else "") + " " + row_text
-                type_hint_lower = type_hint.lower()
-                if any(w in type_hint_lower for w in ["ขาย", "redemption", "sell", "สับเปลี่ยนออก", "switch out"]):
-                    trans_type = "SELL"
+                cell_type_raw = cells[1] if len(cells) > 1 else ""
+                trans_type = normalize_trans_type(cell_type_raw) if cell_type_raw.strip() else "UNKNOWN"
+                if trans_type == "UNKNOWN":
+                    type_hint_lower = (cell_type_raw + " " + row_text).lower()
+                    if any(w in type_hint_lower for w in ["ขาย", "redemption", "redeem", "sell", "สับเปลี่ยนออก", "switching out", "switch out", "transfer out"]):
+                        trans_type = "SELL"
+                    elif any(w in type_hint_lower for w in ["ซื้อ", "subscription", "purchase", "buy", "สับเปลี่ยนเข้า", "switching in", "switch in"]):
+                        trans_type = "BUY"
 
-                dedup_key = (trans_date, fund_code.upper(), trans_type, round(total_amount, 2), round(units, 4))
+                dedup_key = (trans_date, fund_code.upper(), round(total_amount, 2), round(units, 4))
                 if dedup_key not in seen:
                     seen.add(dedup_key)
                     txs.append({
@@ -459,9 +577,12 @@ def parse_kplus_order_email(html_body, conn=None):
     ref_m = re.search(r'เลขที่รายการ:\s*([A-Za-z0-9]+)', clean)
     ref = ref_m.group(1).strip() if ref_m else ""
 
-    trans_type = "BUY"
     if "ขาย" in clean and "ซื้อ" not in clean:
         trans_type = "SELL"
+    elif "ซื้อ" in clean or "purchase" in clean_lower:
+        trans_type = "BUY"
+    else:
+        trans_type = "UNKNOWN"
 
     return [{
         "platform": "KBANK",
@@ -657,10 +778,17 @@ def try_regex_parse_confirmation(pdf_text, broker_tag):
                     if abs(u * p - total_amount) < 1.0 and u > 0 and p > 0:
                         units = min(u, p) if total_amount > 100 else u
                         nav = max(u, p) if total_amount > 100 else p
+                        text_upper = text_clean.upper()
+                        if "ซื้อ" in text_clean or "BUY" in text_upper:
+                            dime_type = "BUY"
+                        elif "ขาย" in text_clean or "SELL" in text_upper or "REDEMPTION" in text_upper:
+                            dime_type = "SELL"
+                        else:
+                            dime_type = "UNKNOWN"
                         txs.append({
                             "platform": "DIME",
                             "fund_code": fcode,
-                            "trans_type": "BUY" if "ซื้อ" in text_clean or "BUY" in text_clean.upper() else "SELL",
+                            "trans_type": dime_type,
                             "trans_date": trans_date,
                             "units": round(units, 4),
                             "unit_price": round(nav, 4),
@@ -1080,7 +1208,13 @@ def insert_pending(conn, user_id, sync_batch_id, platform, raw_fund_name, tx, so
     fund_abbr = match["fund_abbr"] or raw_fund_name
 
     trans_date = str(tx.get("trans_date") or now_ict().strftime("%Y-%m-%d"))
-    trans_type = str(tx.get("trans_type") or "BUY").upper()
+    raw_trans_type = str(tx.get("trans_type") or "").strip()
+    trans_type = normalize_trans_type(raw_trans_type) if raw_trans_type else "UNKNOWN"
+    if trans_type == "UNKNOWN":
+        logger.warning(
+            "[PENDING] Unknown or empty trans_type '%s' for %s on %s; staging as UNKNOWN for manual review",
+            raw_trans_type, fund_abbr, trans_date,
+        )
     total_amount = float(tx.get("total_amount") or 0.0)
     units = float(tx.get("units") or 0.0)
     fee = float(tx.get("fee") or 0.0)
@@ -1089,6 +1223,33 @@ def insert_pending(conn, user_id, sync_batch_id, platform, raw_fund_name, tx, so
     # NAV lookup from SEC history (matching sell_price for BUY and buy_price for SELL)
     nav_val, nav_source = lookup_nav_for_date(conn, proj_id, trans_date, trans_type)
     unit_price = float(tx.get("unit_price") or 0.0)
+    if total_amount <= 0 and units > 0 and unit_price > 0:
+        total_amount = compute_total_amount(trans_type, units, unit_price, fee)
+    elif trans_type == "SELL" and fee > 0 and units > 0 and unit_price > 0:
+        # แปลงอัตโนมัติเฉพาะกรณียอด = หน่วย*ราคา + ค่าธรรมเนียม (ชัดเจนแน่นอน)
+        # กรณียอด == หน่วย*ราคา อาจเกิดจาก Gemini/parser คำนวณราคาต่อหน่วยย้อนจากยอดสุทธิ (net/units)
+        # จึงคงยอดเดิมและออก warning แทนการหักค่าธรรมเนียมซ้ำ
+        gross = round(units * unit_price, 2)
+        net = compute_total_amount("SELL", units, unit_price, fee)
+        old_with_fee = compute_total_amount("BUY", units, unit_price, fee)
+        if abs(total_amount - net) <= 0.05:
+            pass
+        elif abs(total_amount - old_with_fee) <= 0.05:
+            logger.info(
+                "[PENDING] Adjusted new SELL net proceeds (%.2f -> %.2f after fee %.2f) for %s %s",
+                total_amount, net, fee, fund_abbr, trans_date,
+            )
+            total_amount = net
+        elif abs(total_amount - gross) <= 0.05:
+            logger.warning(
+                "[PENDING] Ambiguous SELL %s %s: PDF total_amount %.2f matches units*unit_price with fee %.2f; keeping PDF total_amount to avoid double fee subtraction",
+                fund_abbr, trans_date, total_amount, fee,
+            )
+        else:
+            logger.warning(
+                "[PENDING] SELL %s %s has fee %.2f but PDF total_amount %.2f matches neither gross %.2f nor net %.2f; keeping PDF total_amount",
+                fund_abbr, trans_date, fee, total_amount, gross, net,
+            )
 
     # Core Price-Assisted Share-Class Resolution
     if proj_id and unit_price > 0:
@@ -1130,7 +1291,7 @@ def insert_pending(conn, user_id, sync_batch_id, platform, raw_fund_name, tx, so
                     if total_amount > 0 and (units <= 0 or abs(units * unit_price - total_amount) > max(10.0, 0.1 * total_amount)):
                         # DEFENSIVE GUARD: Never scale units up to match an unverified huge total_amount!
                         if units > 0 and (total_amount > 20000 or (total_amount / (units * unit_price) > 5.0)):
-                            total_amount = round(units * unit_price, 2)
+                            total_amount = compute_total_amount(trans_type, units, unit_price, fee)
                         elif units <= 0:
                             import math
                             units = math.floor((total_amount / unit_price) * 10000) / 10000
@@ -1470,32 +1631,27 @@ def sync_gmail(user_id, gmail_account, app_password, dob_day, dob_month, dob_yea
         # 0. Ensure checkpoint cache tables exist
         c.execute("""
             CREATE TABLE IF NOT EXISTS processed_emails (
-                message_id TEXT PRIMARY KEY,
                 user_id TEXT NOT NULL DEFAULT 'default_user',
+                message_id TEXT NOT NULL,
                 broker TEXT,
                 subject TEXT,
                 email_date TEXT,
                 tx_count INTEGER DEFAULT 0,
-                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (user_id, message_id)
             );
         """)
         c.execute("""
             CREATE TABLE IF NOT EXISTS processed_attachments (
-                file_hash TEXT PRIMARY KEY,
                 user_id TEXT NOT NULL DEFAULT 'default_user',
+                file_hash TEXT NOT NULL,
                 filename TEXT,
                 tx_count INTEGER DEFAULT 0,
-                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (user_id, file_hash)
             );
         """)
-        for _alter in (
-            "ALTER TABLE processed_emails ADD COLUMN user_id TEXT NOT NULL DEFAULT 'default_user'",
-            "ALTER TABLE processed_attachments ADD COLUMN user_id TEXT NOT NULL DEFAULT 'default_user'",
-        ):
-            try:
-                c.execute(_alter)
-            except Exception:
-                pass
+        _migrate_processed_cache_composite_pk(c)
         c.execute("""
             CREATE TABLE IF NOT EXISTS pvd_positions (
                 id TEXT PRIMARY KEY,
@@ -1951,16 +2107,16 @@ def sync_gmail(user_id, gmail_account, app_password, dob_day, dob_month, dob_yea
                     if not any(k in subj_lower for k in cfg_includes):
                         logger.debug("[%s] Skipping email not matching required subject keywords: '%s'", broker_tag, subject[:60])
                         if message_id_header:
-                            c.execute("INSERT OR IGNORE INTO processed_emails (message_id, broker, subject, email_date, tx_count) VALUES (?, ?, ?, ?, 0)",
-                                      (message_id_header, broker_tag, subject, email_date_header))
+                            c.execute("INSERT OR IGNORE INTO processed_emails (message_id, user_id, broker, subject, email_date, tx_count) VALUES (?, ?, ?, ?, ?, 0)",
+                                      (message_id_header, user_id, broker_tag, subject, email_date_header))
                             conn.commit()
                         continue
                 elif broker_tag == "KBANK":
                     if "confirming investment unit transactions" not in subj_lower and "ยืนยันการทำรายการหน่วยลงทุน" not in subj_lower:
                         logger.debug("[KBANK] Skipping non-confirmation KBANK email: '%s'", subject[:60])
                         if message_id_header:
-                            c.execute("INSERT OR IGNORE INTO processed_emails (message_id, broker, subject, email_date, tx_count) VALUES (?, ?, ?, ?, 0)",
-                                      (message_id_header, broker_tag, subject, email_date_header))
+                            c.execute("INSERT OR IGNORE INTO processed_emails (message_id, user_id, broker, subject, email_date, tx_count) VALUES (?, ?, ?, ?, ?, 0)",
+                                      (message_id_header, user_id, broker_tag, subject, email_date_header))
                             conn.commit()
                         continue
 

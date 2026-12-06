@@ -42,13 +42,56 @@ pub struct SearchQuery {
     pub limit: Option<i64>,
 }
 
-/// GET /api/health
-pub async fn health_check() -> impl IntoResponse {
-    Json(serde_json::json!({
-        "status": "ok",
-        "service": "fund-portfolio-api",
-        "timestamp": chrono::Utc::now().to_rfc3339()
-    }))
+async fn build_migration_health_payload(pool: &crate::db::DbPool) -> (bool, serde_json::Value) {
+    match crate::db::pending_startup_migrations(pool).await {
+        Ok(pending_migrations) => {
+            let migrations_ok = pending_migrations.is_empty();
+            let payload = serde_json::json!({
+                "status": if migrations_ok { "ok" } else { "degraded" },
+                "service": "fund-portfolio-api",
+                "migrations_ok": migrations_ok,
+                "pending_migrations": pending_migrations,
+                "timestamp": chrono::Utc::now().to_rfc3339()
+            });
+            (migrations_ok, payload)
+        }
+        Err(err) => {
+            tracing::warn!("Health migration check failed: {}", err);
+            let payload = serde_json::json!({
+                "status": "degraded",
+                "service": "fund-portfolio-api",
+                "migrations_ok": false,
+                "pending_migrations": [],
+                "migration_check_error": "Migration status check failed",
+                "timestamp": chrono::Utc::now().to_rfc3339()
+            });
+            (false, payload)
+        }
+    }
+}
+
+/// GET /api/health — คืน HTTP 200 เสมอเมื่อเซิร์ฟเวอร์ทำงานได้ (ใช้ status: "degraded" แทน 503 เพื่อไม่ให้ container depends_on ล่มทั้งเว็บ)
+pub async fn health_check(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let (_ok, payload) = build_migration_health_payload(&state.pool).await;
+    (StatusCode::OK, Json(payload))
+}
+
+/// GET /api/health/migrations — endpoint เฉพาะสำหรับตรวจสถานะ migration (คืน 503 หากยังค้างหรือตรวจสอบไม่ได้)
+pub async fn migration_health_check(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let (ok, payload) = build_migration_health_payload(&state.pool).await;
+    let status = if ok {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    };
+    (status, Json(payload))
+}
+
+/// GET /api/transaction-types — ส่งออกชุดคำพ้องประเภทธุรกรรมต้นฉบับให้ frontend
+pub async fn get_transaction_types() -> impl IntoResponse {
+    let val: serde_json::Value =
+        serde_json::from_str(TransactionType::aliases_json()).unwrap_or_else(|_| serde_json::json!({}));
+    Json(val)
 }
 
 /// GET /api/brokers
@@ -367,14 +410,14 @@ pub async fn create_transaction(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<CreateTransactionPayload>,
 ) -> Result<impl IntoResponse, (StatusCode, String)> {
-    let total_amount = payload
-        .total_amount
-        .unwrap_or_else(|| payload.units * payload.unit_price);
-
     let fee = payload.fee.unwrap_or(Decimal::ZERO);
 
     let trans_type = TransactionType::try_from_str(&payload.trans_type)
         .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+
+    let total_amount = payload.total_amount.unwrap_or_else(|| {
+        Transaction::compute_total_amount(&trans_type, payload.units, payload.unit_price, fee)
+    });
 
     let base_key = Transaction::compute_idempotency_key(
         &auth.user_id,
@@ -445,14 +488,14 @@ pub async fn create_transactions_batch(
     let mut txs = Vec::with_capacity(payloads.len());
 
     for payload in payloads {
-        let total_amount = payload
-            .total_amount
-            .unwrap_or_else(|| payload.units * payload.unit_price);
-
         let fee = payload.fee.unwrap_or(Decimal::ZERO);
 
         let trans_type = TransactionType::try_from_str(&payload.trans_type)
             .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+
+        let total_amount = payload.total_amount.unwrap_or_else(|| {
+            Transaction::compute_total_amount(&trans_type, payload.units, payload.unit_price, fee)
+        });
 
         let idempotency_key = Transaction::compute_idempotency_key(
             &auth.user_id,
@@ -505,14 +548,14 @@ pub async fn update_transaction(
     Path(id): Path<String>,
     Json(payload): Json<CreateTransactionPayload>,
 ) -> Result<impl IntoResponse, (StatusCode, String)> {
-    let total_amount = payload
-        .total_amount
-        .unwrap_or_else(|| payload.units * payload.unit_price);
-
     let fee = payload.fee.unwrap_or(Decimal::ZERO);
 
     let trans_type = TransactionType::try_from_str(&payload.trans_type)
         .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+
+    let total_amount = payload.total_amount.unwrap_or_else(|| {
+        Transaction::compute_total_amount(&trans_type, payload.units, payload.unit_price, fee)
+    });
 
     let resolved_proj_id = Repository::resolve_project_id(&state.pool, &payload.proj_id)
         .await
@@ -2149,14 +2192,29 @@ pub async fn commit_pending_transactions(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<crate::domain::CommitPendingPayload>,
 ) -> Result<impl IntoResponse, (StatusCode, String)> {
+    let map_commit_err = |e: Box<dyn std::error::Error + Send + Sync>| -> (StatusCode, String) {
+        if let Some(inv) = e.downcast_ref::<crate::db::repository::InvalidPendingTransactionsError>()
+        {
+            return (
+                StatusCode::BAD_REQUEST,
+                serde_json::json!({
+                    "error": inv.to_string(),
+                    "invalid_ids": inv.invalid_ids,
+                })
+                .to_string(),
+            );
+        }
+        (StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
+    };
+
     let committed = if payload.all.unwrap_or(false) {
         Repository::commit_all_pending(&state.pool, &auth.user_id)
             .await
-            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+            .map_err(map_commit_err)?
     } else if let Some(ids) = payload.ids {
         Repository::commit_pending_transactions(&state.pool, &ids, &auth.user_id)
             .await
-            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+            .map_err(map_commit_err)?
     } else {
         0
     };
@@ -2514,5 +2572,53 @@ mod tests {
             Some("2026-11-25"),
             false
         ));
+    }
+
+    #[tokio::test]
+    async fn test_health_returns_200_even_when_degraded_and_migrations_endpoint_returns_503() {
+        let pool = crate::db::init_db("sqlite::memory:").await.unwrap();
+        let state = Arc::new(AppState {
+            pool: pool.clone(),
+            api_key: String::new(),
+            gemini_api_key: String::new(),
+            email_sync_pids: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
+        });
+
+        let healthy_res = health_check(State(state.clone())).await.into_response();
+        assert_eq!(healthy_res.status(), StatusCode::OK);
+        let mig_ok_res = migration_health_check(State(state.clone()))
+            .await
+            .into_response();
+        assert_eq!(mig_ok_res.status(), StatusCode::OK);
+
+        // Simulate missing sell_net_proceeds_v1 migration marker
+        sqlx::query("DELETE FROM schema_migrations WHERE name = 'sell_net_proceeds_v1'")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let degraded_res = health_check(State(state.clone())).await.into_response();
+        assert_eq!(degraded_res.status(), StatusCode::OK);
+        let body_bytes = axum::body::to_bytes(degraded_res.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body_json: serde_json::Value = serde_json::from_slice(&body_bytes).unwrap();
+        assert_eq!(body_json["status"], "degraded");
+        assert_eq!(body_json["migrations_ok"], false);
+
+        let mig_fail_res = migration_health_check(State(state)).await.into_response();
+        assert_eq!(mig_fail_res.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[test]
+    fn test_transaction_type_aliases_from_shared_json() {
+        for s in ["SELL", "REDEEM", "REDEMPTION", "SWITCHING OUT", "TRANSFER OUT", "ขายคืน"] {
+            assert_eq!(TransactionType::try_from_str(s), Ok(TransactionType::Sell));
+        }
+        for b in ["BUY", "SUB", "SUBSCRIPTION", "SWI", "PURCHASE", "ซื้อ"] {
+            assert_eq!(TransactionType::try_from_str(b), Ok(TransactionType::Buy));
+        }
+        assert!(TransactionType::try_from_str("UNKNOWN").is_err());
+        assert!(TransactionType::try_from_str("FX_SWAP").is_err());
     }
 }

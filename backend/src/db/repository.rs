@@ -13,6 +13,23 @@ use std::str::FromStr;
 
 pub struct Repository;
 
+#[derive(Debug)]
+pub struct InvalidPendingTransactionsError {
+    pub invalid_ids: Vec<String>,
+}
+
+impl std::fmt::Display for InvalidPendingTransactionsError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Invalid transaction type in pending transactions: {}",
+            self.invalid_ids.join(", ")
+        )
+    }
+}
+
+impl std::error::Error for InvalidPendingTransactionsError {}
+
 impl Repository {
     /// บันทึกรายชื่อ บลจ. จาก SEC Open API เข้าตาราง brokers
     pub async fn upsert_amc_brokers(
@@ -1817,8 +1834,13 @@ impl Repository {
             .source_file
             .clone()
             .unwrap_or_else(|| "MANUAL_ENTRY".to_string());
-        let total = p.total_amount.unwrap_or_else(|| p.units * p.unit_price);
-        let fee = p.fee.unwrap_or(Decimal::ZERO);
+        let fee = p.fee.unwrap_or(Decimal::ZERO).max(Decimal::ZERO);
+        let total = p.total_amount.unwrap_or_else(|| {
+            match TransactionType::try_from_str(&p.trans_type) {
+                Ok(t_type) => Transaction::compute_total_amount(&t_type, p.units, p.unit_price, fee),
+                Err(_) => (p.units * p.unit_price).round_dp(2),
+            }
+        });
         let match_confidence = if p.proj_id.is_some() { "EXACT" } else { "NONE" };
 
         sqlx::query(
@@ -1841,10 +1863,10 @@ impl Repository {
         .bind(match_confidence)
         .bind(&p.trans_type)
         .bind(&p.trans_date)
-        .bind(p.units.to_string())
-        .bind(p.unit_price.to_string())
-        .bind(total.to_string())
-        .bind(fee.to_string())
+        .bind(format!("{:.4}", p.units.round_dp(4)))
+        .bind(format!("{:.4}", p.unit_price.round_dp(4)))
+        .bind(format!("{:.2}", total.round_dp(2)))
+        .bind(format!("{:.2}", fee.round_dp(2)))
         .bind(&p.note)
         .execute(pool)
         .await?;
@@ -1871,8 +1893,15 @@ impl Repository {
                 .source_file
                 .clone()
                 .unwrap_or_else(|| "STATEMENT_IMPORT".to_string());
-            let total = p.total_amount.unwrap_or_else(|| p.units * p.unit_price);
-            let fee = p.fee.unwrap_or(Decimal::ZERO);
+            let fee = p.fee.unwrap_or(Decimal::ZERO).max(Decimal::ZERO);
+            let total = p.total_amount.unwrap_or_else(|| {
+                match TransactionType::try_from_str(&p.trans_type) {
+                    Ok(t_type) => {
+                        Transaction::compute_total_amount(&t_type, p.units, p.unit_price, fee)
+                    }
+                    Err(_) => (p.units * p.unit_price).round_dp(2),
+                }
+            });
 
             let mut resolved_proj_id = p.proj_id.clone();
             let mut resolved_fund_abbr = p.fund_abbr.clone();
@@ -1953,10 +1982,10 @@ impl Repository {
             .bind(match_confidence)
             .bind(&p.trans_type)
             .bind(&p.trans_date)
-            .bind(p.units.to_string())
-            .bind(p.unit_price.to_string())
-            .bind(total.to_string())
-            .bind(fee.to_string())
+            .bind(format!("{:.4}", p.units.round_dp(4)))
+            .bind(format!("{:.4}", p.unit_price.round_dp(4)))
+            .bind(format!("{:.2}", total.round_dp(2)))
+            .bind(format!("{:.2}", fee.round_dp(2)))
             .bind(&p.note)
             .execute(&mut *tx)
             .await?;
@@ -1976,7 +2005,7 @@ impl Repository {
         patch: &PendingPatch,
     ) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
         let existing = sqlx::query(
-            "SELECT id, proj_id, fund_abbr, trans_type, trans_date, units, unit_price, total_amount, fee, platform, note FROM pending_transactions WHERE id = ?1 AND user_id = ?2",
+            "SELECT id, proj_id, fund_abbr, trans_type, trans_date, units, unit_price, total_amount, fee, platform, note, source_file, source_email FROM pending_transactions WHERE id = ?1 AND user_id = ?2",
         )
         .bind(id)
         .bind(user_id)
@@ -1992,10 +2021,12 @@ impl Repository {
         let fund_abbr = patch.fund_abbr.clone().or_else(|| row.get("fund_abbr"));
         let fund_name_th = patch.fund_name_th.clone();
         let fund_name_en = patch.fund_name_en.clone();
+        let existing_trans_type_str: String = row.get("trans_type");
+        let was_unknown = TransactionType::try_from_str(&existing_trans_type_str).is_err();
         let trans_type = patch
             .trans_type
             .clone()
-            .unwrap_or_else(|| row.get("trans_type"));
+            .unwrap_or(existing_trans_type_str);
         let trans_date = patch
             .trans_date
             .clone()
@@ -2008,25 +2039,83 @@ impl Repository {
 
         let units_str = patch
             .units
-            .map(|u| u.to_string())
+            .map(|u| format!("{:.4}", u.round_dp(4)))
             .unwrap_or_else(|| row.get("units"));
         let price_str = patch
             .unit_price
-            .map(|p| p.to_string())
+            .map(|p| format!("{:.4}", p.round_dp(4)))
             .unwrap_or_else(|| row.get("unit_price"));
         let fee_str = patch
             .fee
-            .map(|f| f.to_string())
+            .map(|f| format!("{:.2}", f.max(Decimal::ZERO).round_dp(2)))
             .unwrap_or_else(|| row.get("fee"));
 
-        let total_str = if let Some(tot) = patch.total_amount {
-            tot.to_string()
-        } else if patch.units.is_some() || patch.unit_price.is_some() {
-            let u = Decimal::from_str(&units_str).unwrap_or(Decimal::ZERO);
-            let p = Decimal::from_str(&price_str).unwrap_or(Decimal::ZERO);
-            (u * p).to_string()
+        let source_file: Option<String> = row.get("source_file");
+        let source_email: Option<String> = row.get("source_email");
+        let is_statement = {
+            let sf = source_file.as_deref().unwrap_or("").trim();
+            let se = source_email.as_deref().unwrap_or("").trim();
+            (!sf.is_empty() && sf != "MANUAL_ENTRY" && sf != "MANUAL_BATCH_ENTRY") || !se.is_empty()
+        };
+
+        let existing_units_str: String = row.get("units");
+        let existing_units = Decimal::from_str(&existing_units_str).unwrap_or(Decimal::ZERO);
+        let existing_total_str: String = row.get("total_amount");
+        let existing_total = Decimal::from_str(&existing_total_str).unwrap_or(Decimal::ZERO);
+        let u = Decimal::from_str(&units_str).unwrap_or(Decimal::ZERO);
+        let p = Decimal::from_str(&price_str).unwrap_or(Decimal::ZERO);
+        let f = Decimal::from_str(&fee_str).unwrap_or(Decimal::ZERO);
+        let parsed_type = TransactionType::try_from_str(&trans_type).ok();
+
+        let compute_for_type = |u_val: Decimal, p_val: Decimal, f_val: Decimal| -> Decimal {
+            match parsed_type.as_ref() {
+                Some(t_type) => Transaction::compute_total_amount(t_type, u_val, p_val, f_val),
+                None => (u_val * p_val).round_dp(2),
+            }
+        };
+
+        // Golden Rule:
+        // - แถวจาก statement ที่ให้มาทั้ง units และ total_amount แล้ว: คงทั้งสองค่าไว้ (แก้ fee/price ไม่เขียนทับ statement)
+        // - แถวจาก statement ที่ขาด units (เช่น 0): คง total_amount แล้วเติม units ที่ขาด
+        // - ถ้าส่ง patch.units มา (เช่น {units: 200, fee: 10}) หรือเป็นแถวกรอกเอง (!is_statement) หรือยังไม่มี total_amount: คำนวณ total_amount ใหม่ปัด 2 ตำแหน่ง
+        let (final_units_str, total_str) = if let Some(tot) = patch.total_amount {
+            (units_str, format!("{:.2}", tot.round_dp(2)))
+        } else if patch.units.is_some()
+            || (patch.trans_type.is_some() && was_unknown && u > Decimal::ZERO && p > Decimal::ZERO)
+        {
+            let computed = compute_for_type(u, p, f);
+            (units_str, format!("{:.2}", computed))
+        } else if patch.fee.is_some() || patch.trans_type.is_some() || patch.unit_price.is_some() {
+            if is_statement && existing_total > Decimal::ZERO {
+                if existing_units > Decimal::ZERO {
+                    // Statement มีทั้งจำนวนหน่วยและยอดเงินครบแล้ว: คงทั้งสองค่าไว้
+                    (units_str, existing_total_str)
+                } else {
+                    // Statement ขาด units: คำนวณเฉพาะส่วนที่ไม่มีมา
+                    let next_units_str = if p > Decimal::ZERO {
+                        let adj = match parsed_type.as_ref() {
+                            Some(TransactionType::Sell) => {
+                                (existing_total + f.max(Decimal::ZERO)) / p
+                            }
+                            Some(TransactionType::Buy | TransactionType::Dividend) => {
+                                (existing_total - f.max(Decimal::ZERO)).max(Decimal::ZERO) / p
+                            }
+                            None => existing_total.max(Decimal::ZERO) / p,
+                        };
+                        format!("{:.4}", adj.round_dp(4))
+                    } else {
+                        units_str
+                    };
+                    (next_units_str, existing_total_str)
+                }
+            } else if u > Decimal::ZERO && p > Decimal::ZERO {
+                let computed = compute_for_type(u, p, f);
+                (units_str, format!("{:.2}", computed))
+            } else {
+                (units_str, existing_total_str)
+            }
         } else {
-            row.get("total_amount")
+            (units_str, existing_total_str)
         };
 
         let match_confidence = if proj_id.is_some() { "EXACT" } else { "NONE" };
@@ -2058,7 +2147,7 @@ impl Repository {
         .bind(match_confidence)
         .bind(trans_type)
         .bind(trans_date)
-        .bind(units_str)
+        .bind(final_units_str)
         .bind(price_str)
         .bind(total_str)
         .bind(fee_str)
@@ -2116,6 +2205,25 @@ impl Repository {
     ) -> Result<usize, Box<dyn std::error::Error + Send + Sync>> {
         if ids.is_empty() {
             return Ok(0);
+        }
+
+        // ตรวจสอบความถูกต้องของ trans_type ทุกแถวก่อนเริ่ม transaction เพื่อตอบ 400 แทน 500
+        let mut invalid_ids = Vec::new();
+        for id in ids {
+            if let Some(t_str) = sqlx::query_scalar::<_, String>(
+                "SELECT trans_type FROM pending_transactions WHERE id = ?1 AND user_id = ?2 AND status = 'PENDING'",
+            )
+            .bind(id)
+            .bind(user_id)
+            .fetch_optional(pool)
+            .await?
+                && TransactionType::try_from_str(&t_str).is_err()
+            {
+                invalid_ids.push(id.clone());
+            }
+        }
+        if !invalid_ids.is_empty() {
+            return Err(Box::new(InvalidPendingTransactionsError { invalid_ids }));
         }
 
         let mut tx_pool = pool.begin().await?;
@@ -4176,5 +4284,229 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(by_amc_desc.items[0].amc_short.as_deref(), Some("SCBAM"));
+    }
+
+    #[tokio::test]
+    async fn test_update_pending_transaction_golden_rule_and_patch_behaviors() {
+        let pool = init_db("sqlite::memory:").await.unwrap();
+        let user_id = "user_golden";
+        sqlx::query(
+            r#"
+            INSERT INTO pending_transactions (
+                id, user_id, sync_batch_id, source_file, platform, raw_fund_name,
+                trans_type, trans_date, units, unit_price, total_amount, fee, status
+            ) VALUES
+                ('stmt-full', ?1, 'b1', 'kbank.pdf', 'KBANK', 'FUND-A', 'SELL', '2026-03-01', '5000.0000', '10.0000', '49950.00', '50.00', 'PENDING'),
+                ('stmt-missing-units', ?1, 'b1', 'kbank_order.pdf', 'KBANK', 'FUND-A', 'SELL', '2026-03-02', '0.0000', '10.0000', '950.00', '50.00', 'PENDING'),
+                ('manual-row', ?1, 'manual', 'MANUAL_ENTRY', 'KBANK', 'FUND-A', 'BUY', '2026-03-03', '100.0000', '10.0000', '1000.00', '0.00', 'PENDING'),
+                ('manual-batch-row', ?1, 'manual_batch', 'MANUAL_BATCH_ENTRY', 'KBANK', 'FUND-A', 'BUY', '2026-03-03', '100.0000', '10.0000', '1000.00', '0.00', 'PENDING'),
+                ('patch-units-fee', ?1, 'b1', 'kbank.pdf', 'KBANK', 'FUND-A', 'SELL', '2026-03-04', '100.0000', '10.0000', '1000.00', '0.00', 'PENDING');
+            "#,
+        )
+        .bind(user_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let empty_patch = || crate::domain::models::PendingPatch {
+            proj_id: None,
+            fund_abbr: None,
+            fund_name_th: None,
+            fund_name_en: None,
+            trans_type: None,
+            trans_date: None,
+            units: None,
+            unit_price: None,
+            total_amount: None,
+            fee: None,
+            platform: None,
+            note: None,
+        };
+
+        // 1. Statement row with both units & total_amount: editing fee must NOT alter units or total_amount
+        let mut p1 = empty_patch();
+        p1.fee = Some(dec!(60.00));
+        assert!(Repository::update_pending_transaction(&pool, "stmt-full", user_id, &p1).await.unwrap());
+        let r1 = sqlx::query("SELECT units, total_amount, fee FROM pending_transactions WHERE id = 'stmt-full'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(r1.get::<String, _>("units"), "5000.0000");
+        assert_eq!(r1.get::<String, _>("total_amount"), "49950.00");
+        assert_eq!(r1.get::<String, _>("fee"), "60.00");
+
+        // 2. Patching units + fee together MUST recompute total_amount (rounded to 2dp)
+        let mut p2 = empty_patch();
+        p2.units = Some(dec!(200));
+        p2.fee = Some(dec!(10));
+        assert!(Repository::update_pending_transaction(&pool, "patch-units-fee", user_id, &p2).await.unwrap());
+        let r2 = sqlx::query("SELECT units, total_amount FROM pending_transactions WHERE id = 'patch-units-fee'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(r2.get::<String, _>("units"), "200.0000");
+        assert_eq!(r2.get::<String, _>("total_amount"), "1990.00");
+
+        // 3. Manual row: editing unit_price must preserve units (100) and recompute total_amount (1100.00)
+        let mut p3 = empty_patch();
+        p3.unit_price = Some(dec!(11));
+        assert!(Repository::update_pending_transaction(&pool, "manual-row", user_id, &p3).await.unwrap());
+        let r3 = sqlx::query("SELECT units, total_amount FROM pending_transactions WHERE id = 'manual-row'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(r3.get::<String, _>("units"), "100.0000");
+        assert_eq!(r3.get::<String, _>("total_amount"), "1100.00");
+
+        // 3b. Manual batch row (MANUAL_BATCH_ENTRY): editing unit_price also preserves units and updates total_amount
+        assert!(Repository::update_pending_transaction(&pool, "manual-batch-row", user_id, &p3).await.unwrap());
+        let r3b = sqlx::query("SELECT units, total_amount FROM pending_transactions WHERE id = 'manual-batch-row'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(r3b.get::<String, _>("units"), "100.0000");
+        assert_eq!(r3b.get::<String, _>("total_amount"), "1100.00");
+
+        // 4. Statement row missing units: editing fee keeps bank total_amount and fills missing units
+        let mut p4 = empty_patch();
+        p4.fee = Some(dec!(50));
+        assert!(Repository::update_pending_transaction(&pool, "stmt-missing-units", user_id, &p4).await.unwrap());
+        let r4 = sqlx::query("SELECT units, total_amount FROM pending_transactions WHERE id = 'stmt-missing-units'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(r4.get::<String, _>("units"), "100.0000");
+        assert_eq!(r4.get::<String, _>("total_amount"), "950.00");
+    }
+
+    #[tokio::test]
+    async fn test_commit_pending_rejects_unknown_type_before_tx_and_skips_buy_fee_assumption() {
+        let pool = init_db("sqlite::memory:").await.unwrap();
+        let user_id = "user_unknown_check";
+
+        let unk_id = Repository::insert_pending_transaction(
+            &pool,
+            user_id,
+            &crate::domain::models::CreatePendingPayload {
+                platform: "KBANK".to_string(),
+                raw_fund_name: "FUND-X".to_string(),
+                proj_id: Some("M0001".to_string()),
+                fund_abbr: Some("FUND-X".to_string()),
+                trans_type: "UNKNOWN".to_string(),
+                trans_date: "2026-03-10".to_string(),
+                units: dec!(100),
+                unit_price: dec!(10),
+                total_amount: None,
+                fee: Some(dec!(50)),
+                note: None,
+                sync_batch_id: None,
+                source_file: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        // UNKNOWN must NOT assume BUY (+ fee) -> 1000.00, not 1050.00
+        let stored_unk_total: String = sqlx::query_scalar(
+            "SELECT total_amount FROM pending_transactions WHERE id = ?1",
+        )
+        .bind(&unk_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(stored_unk_total, "1000.00");
+
+        let ok_id = Repository::insert_pending_transaction(
+            &pool,
+            user_id,
+            &crate::domain::models::CreatePendingPayload {
+                platform: "KBANK".to_string(),
+                raw_fund_name: "FUND-Y".to_string(),
+                proj_id: Some("M0001".to_string()),
+                fund_abbr: Some("FUND-Y".to_string()),
+                trans_type: "BUY".to_string(),
+                trans_date: "2026-03-11".to_string(),
+                units: dec!(50),
+                unit_price: dec!(10),
+                total_amount: None,
+                fee: Some(dec!(0)),
+                note: None,
+                sync_batch_id: None,
+                source_file: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        let err = Repository::commit_pending_transactions(
+            &pool,
+            &[ok_id.clone(), unk_id.clone()],
+            user_id,
+        )
+        .await
+        .unwrap_err();
+        let typed = err
+            .downcast_ref::<InvalidPendingTransactionsError>()
+            .expect("expected InvalidPendingTransactionsError");
+        assert_eq!(typed.invalid_ids, vec![unk_id]);
+
+        // Neither row should be committed into transactions
+        let committed_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM transactions WHERE user_id = ?1",
+        )
+        .bind(user_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(committed_count, 0);
+    }
+
+    #[tokio::test]
+    async fn test_update_pending_recalculates_fee_when_changing_from_unknown() {
+        let pool = init_db("sqlite::memory:").await.unwrap();
+        let user_id = "user_unknown_recalc";
+        sqlx::query(
+            r#"
+            INSERT INTO pending_transactions (
+                id, user_id, sync_batch_id, source_file, platform, raw_fund_name,
+                trans_type, trans_date, units, unit_price, total_amount, fee, status
+            ) VALUES (
+                'pend-unk-stmt', ?1, 'b1', 'kbank.pdf', 'KBANK', 'FUND-A',
+                'UNKNOWN', '2026-03-12', '100.0000', '10.0000', '1000.00', '50.00', 'PENDING'
+            )
+            "#,
+        )
+        .bind(user_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let patch = crate::domain::models::PendingPatch {
+            proj_id: None,
+            fund_abbr: None,
+            fund_name_th: None,
+            fund_name_en: None,
+            trans_type: Some("BUY".to_string()),
+            trans_date: None,
+            units: None,
+            unit_price: None,
+            total_amount: None,
+            fee: None,
+            platform: None,
+            note: None,
+        };
+        assert!(
+            Repository::update_pending_transaction(&pool, "pend-unk-stmt", user_id, &patch)
+                .await
+                .unwrap()
+        );
+        let row = sqlx::query(
+            "SELECT trans_type, total_amount FROM pending_transactions WHERE id = 'pend-unk-stmt'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(row.get::<String, _>("trans_type"), "BUY");
+        assert_eq!(row.get::<String, _>("total_amount"), "1050.00");
     }
 }

@@ -29,7 +29,7 @@ import {
   Compass,
   Receipt,
 } from 'lucide-react';
-import { getPortfolio, triggerNavSync, setTokenGetter, getEmailSyncStatus, getPendingTransactions, type PortfolioSummary, type EmailSyncProgress } from './lib/api';
+import { getPortfolio, triggerNavSync, setTokenGetter, getEmailSyncStatus, getPendingTransactions, syncTransactionTypeAliases, type PortfolioSummary, type EmailSyncProgress } from './lib/api';
 import { MetricCard } from './components/MetricCard';
 import { PlatformBadge } from './components/PlatformBadge';
 import { AllocationChart } from './components/AllocationChart';
@@ -124,6 +124,7 @@ export const App: React.FC = () => {
     }
   };
   useEffect(() => {
+    syncTransactionTypeAliases();
     const onHashChange = () => setActiveViewState(parseViewFromHash());
     window.addEventListener('hashchange', onHashChange);
     return () => window.removeEventListener('hashchange', onHashChange);

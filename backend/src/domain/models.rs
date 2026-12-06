@@ -1,6 +1,29 @@
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::sync::LazyLock;
+
+const TRANSACTION_TYPES_JSON: &str = include_str!("../../config/transaction_types.json");
+
+static TRANSACTION_TYPE_ALIAS_MAP: LazyLock<HashMap<String, TransactionType>> =
+    LazyLock::new(|| {
+        let parsed: HashMap<String, Vec<String>> = serde_json::from_str(TRANSACTION_TYPES_JSON)
+            .expect("Invalid JSON in backend/config/transaction_types.json");
+        let mut map = HashMap::new();
+        for (canonical, aliases) in parsed {
+            let t = match canonical.trim().to_uppercase().as_str() {
+                "BUY" => TransactionType::Buy,
+                "SELL" => TransactionType::Sell,
+                "DIVIDEND" => TransactionType::Dividend,
+                _ => continue,
+            };
+            map.insert(canonical.trim().to_uppercase(), t.clone());
+            for alias in aliases {
+                map.insert(alias.trim().to_uppercase(), t.clone());
+            }
+        }
+        map
+    });
 
 /// แพลตฟอร์มหรือช่องทางที่ซื้อกองทุน
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -59,17 +82,16 @@ impl TransactionType {
         }
     }
 
+    pub fn aliases_json() -> &'static str {
+        TRANSACTION_TYPES_JSON
+    }
+
     pub fn try_from_str(s: &str) -> Result<Self, String> {
-        match s.trim().to_uppercase().as_str() {
-            "BUY" | "SUB" | "SUBSCRIPTION" | "SWITCH IN" | "SWITCH_IN" | "SWI" | "PURCHASE" | "ซื้อ" => {
-                Ok(TransactionType::Buy)
-            }
-            "SELL" | "RED" | "REDEMPTION" | "SWITCH OUT" | "SWITCH_OUT" | "SWO" | "ขาย" | "ขายคืน" => {
-                Ok(TransactionType::Sell)
-            }
-            "DIVIDEND" | "DIV" | "ปันผล" => Ok(TransactionType::Dividend),
-            other => Err(format!("Unknown transaction type: {}", other)),
+        let key = s.trim().to_uppercase();
+        if let Some(t) = TRANSACTION_TYPE_ALIAS_MAP.get(&key) {
+            return Ok(t.clone());
         }
+        Err(format!("Unknown transaction type: {}", key))
     }
 
     pub fn from_str(s: &str) -> Self {
@@ -95,6 +117,23 @@ pub struct Transaction {
 }
 
 impl Transaction {
+    /// คำนวณ total_amount มาตรฐานให้ตรงกันทุกช่องทาง:
+    /// - SELL: เงินสุทธิที่ได้รับ = max(0, units * unit_price - fee)
+    /// - BUY / DIVIDEND: ยอดรวมรวมค่าธรรมเนียม = units * unit_price + fee
+    pub fn compute_total_amount(
+        trans_type: &TransactionType,
+        units: Decimal,
+        unit_price: Decimal,
+        fee: Decimal,
+    ) -> Decimal {
+        let safe_fee = fee.max(Decimal::ZERO);
+        let gross = units * unit_price;
+        match trans_type {
+            TransactionType::Sell => (gross - safe_fee).max(Decimal::ZERO).round_dp(2),
+            TransactionType::Buy | TransactionType::Dividend => (gross + safe_fee).round_dp(2),
+        }
+    }
+
     /// คำนวณ Idempotency Key (SHA-256) สำหรับตรวจสอบและป้องกันรายการซ้ำ
     #[allow(clippy::too_many_arguments)]
     pub fn compute_idempotency_key(

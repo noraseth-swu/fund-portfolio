@@ -25,6 +25,48 @@ import {
 import { FundSearchCombobox } from './FundSearchCombobox';
 import { todayLocalISO } from '../lib/date';
 import { NavDatePicker } from './NavDatePicker';
+import {
+  computeTotalAmount,
+  computeUnitsFromAmount,
+  normalizeTxType,
+} from '../lib/transactionMath';
+
+const MANUAL_SOURCE_FILES = new Set(['MANUAL_ENTRY', 'MANUAL_BATCH_ENTRY']);
+
+function isStatementPendingRow(item: { source_file?: string | null; source_email?: string | null }): boolean {
+  const sf = (item.source_file || '').trim();
+  const se = (item.source_email || '').trim();
+  return (sf !== '' && !MANUAL_SOURCE_FILES.has(sf)) || se !== '';
+}
+
+function computeRowAmountsAfterNavChange(
+  target: Pick<PendingTransaction, 'trans_type' | 'units' | 'total_amount' | 'fee' | 'source_file' | 'source_email'>,
+  newPriceStr: string
+): { units: string; total_amount: string } {
+  const p = parseFloat(newPriceStr) || 0;
+  const u = parseFloat(target.units) || 0;
+  const existingAmount = parseFloat(target.total_amount) || 0;
+  const f = parseFloat(target.fee) || 0;
+  const isStatement = isStatementPendingRow(target);
+
+  if (isStatement && existingAmount > 0) {
+    if (u > 0) {
+      return { units: target.units, total_amount: target.total_amount };
+    }
+    if (p > 0) {
+      const adjUnits = computeUnitsFromAmount(target.trans_type, existingAmount, p, f);
+      return { units: adjUnits.toFixed(4), total_amount: existingAmount.toFixed(2) };
+    }
+  } else if (u > 0 && p > 0) {
+    const nextTotal = computeTotalAmount(target.trans_type, u, p, f);
+    return { units: target.units, total_amount: nextTotal.toFixed(2) };
+  } else if (existingAmount > 0 && p > 0) {
+    const adjUnits = computeUnitsFromAmount(target.trans_type, existingAmount, p, f);
+    return { units: adjUnits.toFixed(4), total_amount: existingAmount.toFixed(2) };
+  }
+
+  return { units: target.units, total_amount: target.total_amount };
+}
 import { useI18n } from '../lib/i18n';
 import { useToast } from '../lib/toast';
 import { useConfirm } from '../lib/confirm';
@@ -62,6 +104,7 @@ export const TransactionReviewModal: React.FC<Props> = ({
   const [activeTab, setActiveTab] = useState<'ALL' | 'EXACT' | 'FUZZY' | 'NONE'>('ALL');
   const [filterText, setFilterText] = useState('');
   const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [invalidRowIds, setInvalidRowIds] = useState<Set<string>>(new Set());
 
   // Discovered share classes for proj_id: Record<proj_id, class[]>
   const [projClasses, setProjClasses] = useState<Record<string, string[]>>({});
@@ -193,23 +236,15 @@ export const TransactionReviewModal: React.FC<Props> = ({
       }
     }
 
-    const p = parseFloat(unitPrice || target.unit_price) || 0;
-    const existingAmount = parseFloat(target.total_amount) || 0;
-    let u = parseFloat(target.units) || 0;
-    let totalAmount = target.total_amount;
-
-    if (existingAmount > 0 && p > 0) {
-      // Golden Rule: Preserve settled cash amount, adjust units
-      u = parseFloat((existingAmount / p).toFixed(4));
-      totalAmount = existingAmount.toFixed(2);
-    } else if (u > 0 && p > 0) {
-      totalAmount = (u * p).toFixed(2);
-    }
+    const { units: nextUnits, total_amount: totalAmount } = computeRowAmountsAfterNavChange(
+      target,
+      unitPrice || target.unit_price
+    );
 
     const patch: Partial<PendingTransaction> = {
       fund_abbr: newClass,
       unit_price: unitPrice || target.unit_price,
-      units: u > 0 ? u.toFixed(4) : target.units,
+      units: nextUnits,
       total_amount: totalAmount,
       nav_source: navSource,
     };
@@ -257,11 +292,15 @@ export const TransactionReviewModal: React.FC<Props> = ({
     try {
       const data = await getPendingTransactions('PENDING');
       setItems(data);
-      // Pre-select only EXACT matches by default; require manual review for FUZZY/NONE
+      // Pre-select only EXACT matches with valid transaction type; require manual review for FUZZY/NONE/UNKNOWN
       setSelectedIds(
         new Set(
           data
-            .filter((d) => (d.match_confidence || '').toUpperCase() === 'EXACT')
+            .filter(
+              (d) =>
+                (d.match_confidence || '').toUpperCase() === 'EXACT' &&
+                normalizeTxType(d.trans_type) !== 'UNKNOWN'
+            )
             .map((d) => d.id)
         )
       );
@@ -408,16 +447,47 @@ export const TransactionReviewModal: React.FC<Props> = ({
 
     let patch: any = { [field]: val };
 
-    // Auto-recalculate total_amount or units
-    if (field === 'units' || field === 'unit_price') {
-      const u = parseFloat(field === 'units' ? val : target.units) || 0;
+    // Golden Rule:
+    // - Statement row with both units and total_amount: preserve both values when editing fee/price/trans_type (UI shows mismatch warning).
+    // - Statement row missing units (e.g. 0): preserve bank total_amount and compute missing units.
+    // - Manual row or missing total_amount: recalculate total_amount from units * price (+/- fee).
+    const f = parseFloat(field === 'fee' ? val : target.fee) || 0;
+    const txType = field === 'trans_type' ? val : target.trans_type;
+    const wasUnknown = normalizeTxType(target.trans_type) === 'UNKNOWN';
+    const existingUnits = parseFloat(target.units) || 0;
+    const existingAmount = parseFloat(target.total_amount) || 0;
+    const isStatement = isStatementPendingRow(target);
+
+    if (field === 'trans_type') {
+      setInvalidRowIds((prev) => {
+        if (!prev.has(id)) return prev;
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
+    }
+
+    if (field === 'units') {
+      const u = parseFloat(val) || 0;
+      const p = parseFloat(target.unit_price) || 0;
+      patch.total_amount = computeTotalAmount(txType, u, p, f).toFixed(2);
+    } else if (field === 'unit_price' || field === 'trans_type' || field === 'fee') {
       const p = parseFloat(field === 'unit_price' ? val : target.unit_price) || 0;
-      patch.total_amount = (u * p).toFixed(2);
+      if (field === 'trans_type' && wasUnknown && existingUnits > 0 && p > 0) {
+        // Switching from UNKNOWN -> BUY/SELL/DIVIDEND must recalculate total_amount with fee
+        patch.total_amount = computeTotalAmount(txType, existingUnits, p, f).toFixed(2);
+      } else if (isStatement && existingAmount > 0) {
+        if (existingUnits <= 0 && p > 0) {
+          patch.units = computeUnitsFromAmount(txType, existingAmount, p, f).toFixed(4);
+        }
+      } else if (existingUnits > 0 && p > 0) {
+        patch.total_amount = computeTotalAmount(txType, existingUnits, p, f).toFixed(2);
+      }
     } else if (field === 'total_amount') {
       const tot = parseFloat(val) || 0;
       const p = parseFloat(target.unit_price) || 0;
-      if (p > 0) {
-        patch.units = (tot / p).toFixed(4);
+      if (p > 0 && (!isStatement || existingUnits <= 0)) {
+        patch.units = computeUnitsFromAmount(txType, tot, p, f).toFixed(4);
       }
     }
 
@@ -462,13 +532,14 @@ export const TransactionReviewModal: React.FC<Props> = ({
     const u = parseFloat(target.units) || 0;
     const p = parseFloat(newPrice) || 0;
     const existingAmount = parseFloat(target.total_amount) || 0;
-    // Golden Rule: If total_amount was already parsed from bank statement/email (e.g. 50,000.00 or 5,000.00),
-    // PRESERVE it! Never overwrite actual settled cash amounts with theoretical NAV multiplications.
-    const totalAmount = existingAmount > 0 ? existingAmount.toFixed(2) : (u * p).toFixed(2);
     const fee = target.fee ? parseFloat(target.fee).toFixed(2) : '0.00';
     const unitPrice = (existingAmount > 0 && u > 0 && (!p || p <= 0))
       ? (existingAmount / u).toFixed(4)
       : newPrice;
+    const { units: nextUnits, total_amount: totalAmount } = computeRowAmountsAfterNavChange(
+      target,
+      unitPrice
+    );
 
     const patch = {
       proj_id: fund.proj_id,
@@ -478,6 +549,7 @@ export const TransactionReviewModal: React.FC<Props> = ({
       match_confidence: 'EXACT' as const,
       unit_price: unitPrice,
       nav_source: navSource,
+      units: nextUnits,
       total_amount: totalAmount,
       fee: fee,
     };
@@ -537,6 +609,17 @@ export const TransactionReviewModal: React.FC<Props> = ({
   const handleCommitIds = async (idsToCommit: string[]) => {
     if (idsToCommit.length === 0) return;
 
+    const idSet = new Set(idsToCommit);
+    const hasUnknownType = items.some(
+      (it) => idSet.has(it.id) && normalizeTxType(it.trans_type) === 'UNKNOWN'
+    );
+    if (hasUnknownType) {
+      const msg = t('unknownTxTypeCommitBlocked');
+      setMessage({ type: 'error', text: msg });
+      toast.error(msg);
+      return;
+    }
+
     setSubmitting(true);
     try {
       const res = await commitPendingTransactions({ ids: idsToCommit });
@@ -552,8 +635,16 @@ export const TransactionReviewModal: React.FC<Props> = ({
       });
       onSuccess();
     } catch (err: any) {
-      setMessage({ type: 'error', text: err?.message || 'Commit failed' });
-      toast.error(err?.message || 'Commit failed');
+      if (Array.isArray(err?.invalidIds) && err.invalidIds.length > 0) {
+        await loadPending();
+        setInvalidRowIds(new Set(err.invalidIds));
+        const msg = t('unknownTxTypeCommitBlocked');
+        setMessage({ type: 'error', text: msg });
+        toast.error(msg);
+      } else {
+        setMessage({ type: 'error', text: err?.message || 'Commit failed' });
+        toast.error(err?.message || 'Commit failed');
+      }
     } finally {
       setSubmitting(false);
     }
@@ -568,6 +659,14 @@ export const TransactionReviewModal: React.FC<Props> = ({
   const executeCommitAll = async () => {
     if (items.length === 0) return;
 
+    const hasUnknownType = items.some((it) => normalizeTxType(it.trans_type) === 'UNKNOWN');
+    if (hasUnknownType) {
+      const msg = t('unknownTxTypeCommitBlocked');
+      setMessage({ type: 'error', text: msg });
+      toast.error(msg);
+      return;
+    }
+
     setSubmitting(true);
     try {
       const res = await commitPendingTransactions({ all: true });
@@ -580,8 +679,17 @@ export const TransactionReviewModal: React.FC<Props> = ({
       onSuccess();
       setTimeout(() => onClose(), 800);
     } catch (err: any) {
-      setMessage({ type: 'error', text: err?.message || 'Commit all failed' });
-      toast.error(err?.message || 'Commit all failed');
+      setConfirmAction(null);
+      if (Array.isArray(err?.invalidIds) && err.invalidIds.length > 0) {
+        await loadPending();
+        setInvalidRowIds(new Set(err.invalidIds));
+        const msg = t('unknownTxTypeCommitBlocked');
+        setMessage({ type: 'error', text: msg });
+        toast.error(msg);
+      } else {
+        setMessage({ type: 'error', text: err?.message || 'Commit all failed' });
+        toast.error(err?.message || 'Commit all failed');
+      }
     } finally {
       setSubmitting(false);
     }
@@ -910,7 +1018,8 @@ export const TransactionReviewModal: React.FC<Props> = ({
                 onChange={(e) => {
                   const p = e.target.value;
                   const u = parseFloat(newRow.units) || 0;
-                  const tot = u * (parseFloat(p) || 0);
+                  const f = parseFloat(newRow.fee) || 0;
+                  const tot = computeTotalAmount(newRow.trans_type, u, parseFloat(p) || 0, f);
                   setNewRow({ ...newRow, unit_price: p, total_amount: tot > 0 ? tot.toFixed(2) : newRow.total_amount });
                 }}
                 className="w-full text-xs px-2 py-1 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded text-slate-800 dark:text-slate-100 font-mono"
@@ -926,7 +1035,8 @@ export const TransactionReviewModal: React.FC<Props> = ({
                 onChange={(e) => {
                   const tot = e.target.value;
                   const p = parseFloat(newRow.unit_price) || 0;
-                  const u = p > 0 ? ((parseFloat(tot) || 0) / p).toFixed(4) : newRow.units;
+                  const f = parseFloat(newRow.fee) || 0;
+                  const u = p > 0 ? computeUnitsFromAmount(newRow.trans_type, parseFloat(tot) || 0, p, f).toFixed(4) : newRow.units;
                   setNewRow({ ...newRow, total_amount: tot, units: u });
                 }}
                 className="w-full text-xs px-2 py-1 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded text-slate-800 dark:text-slate-100 font-mono"
@@ -1011,11 +1121,17 @@ export const TransactionReviewModal: React.FC<Props> = ({
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                   {filteredItems.map((it) => {
                     const isSelected = selectedIds.has(it.id);
+                    const isInvalidCommit = invalidRowIds.has(it.id);
                     return (
                       <tr
                         key={it.id}
+                        data-invalid-commit={isInvalidCommit ? 'true' : undefined}
                         className={`hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors ${
-                          isSelected ? 'bg-indigo-50/20 dark:bg-indigo-950/10' : ''
+                          isInvalidCommit
+                            ? 'bg-amber-50/80 dark:bg-amber-950/30 ring-2 ring-inset ring-amber-400'
+                            : isSelected
+                            ? 'bg-indigo-50/20 dark:bg-indigo-950/10'
+                            : ''
                         }`}
                       >
                         {/* Checkbox */}
@@ -1062,19 +1178,35 @@ export const TransactionReviewModal: React.FC<Props> = ({
 
                         {/* Trans Type */}
                         <td className="p-3">
-                          <span
-                            onClick={() =>
-                              handleFieldChange(it.id, 'trans_type', it.trans_type === 'BUY' ? 'SELL' : 'BUY')
-                            }
-                            className={`cursor-pointer px-2 py-0.5 rounded text-[11px] font-bold ${
-                              it.trans_type === 'BUY'
-                                ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800'
-                                : 'bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800'
-                            }`}
-                            title={t('toggleBuySellTooltip')}
-                          >
-                            {it.trans_type}
-                          </span>
+                          {(() => {
+                            const normType = normalizeTxType(it.trans_type);
+                            const isUnknown = normType === 'UNKNOWN';
+                            return (
+                              <select
+                                aria-label={t('transType')}
+                                value={isUnknown ? it.trans_type : normType}
+                                onChange={(e) => handleFieldChange(it.id, 'trans_type', e.target.value)}
+                                className={`cursor-pointer px-2 py-0.5 rounded text-[11px] font-bold border ${
+                                  normType === 'BUY'
+                                    ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                                    : normType === 'SELL'
+                                    ? 'bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800'
+                                    : normType === 'DIVIDEND'
+                                    ? 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800'
+                                    : 'bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border-amber-300 dark:border-amber-700'
+                                }`}
+                              >
+                                {isUnknown && (
+                                  <option value={it.trans_type} disabled>
+                                    {t('txTypeUnknownBadge')} ({it.trans_type})
+                                  </option>
+                                )}
+                                <option value="BUY">BUY</option>
+                                <option value="SELL">SELL</option>
+                                <option value="DIVIDEND">DIVIDEND</option>
+                              </select>
+                            );
+                          })()}
                         </td>
 
                         {/* Fund Mapping & Combobox */}
@@ -1233,6 +1365,28 @@ export const TransactionReviewModal: React.FC<Props> = ({
                             onChange={(e) => handleFieldChange(it.id, 'total_amount', e.target.value)}
                             className="w-28 text-right text-xs px-1.5 py-1 bg-transparent border border-transparent hover:border-slate-300 dark:hover:border-slate-700 rounded focus:bg-white dark:focus:bg-slate-900 focus:border-indigo-500 font-mono font-bold text-indigo-600 dark:text-indigo-400"
                           />
+                          {(() => {
+                            const u = parseFloat(it.units) || 0;
+                            const p = parseFloat(it.unit_price) || 0;
+                            const f = parseFloat(it.fee) || 0;
+                            const tot = parseFloat(it.total_amount) || 0;
+                            if (isStatementPendingRow(it) && u > 0 && p > 0 && tot > 0) {
+                              const expected = computeTotalAmount(it.trans_type, u, p, f);
+                              if (Math.abs(tot - expected) > 0.05) {
+                                return (
+                                  <div
+                                    data-testid={`amount-mismatch-${it.id}`}
+                                    className="mt-0.5 text-[11px] font-normal text-amber-600 dark:text-amber-400 flex items-center justify-end gap-1"
+                                    title={t('amountMismatchTooltip', { expected: expected.toFixed(2) })}
+                                  >
+                                    <AlertTriangle className="w-3 h-3 shrink-0" />
+                                    <span>{t('amountMismatchShort', { expected: expected.toFixed(2) })}</span>
+                                  </div>
+                                );
+                              }
+                            }
+                            return null;
+                          })()}
                         </td>
 
                         {/* Source File */}

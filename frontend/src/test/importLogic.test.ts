@@ -53,6 +53,24 @@ describe('Universal Statement Importer Logic', () => {
       expect(getRowAmount(row)).toBe(0);
     });
 
+    it('should subtract fee for SELL and SELL synonyms (RED, ขายคืน), and add fee for BUY', () => {
+      const base: ParsedRow = {
+        date: '2026-03-01',
+        platform: 'KBANK',
+        fundCode: 'FUND-A',
+        type: 'SELL',
+        units: '100',
+        unitPrice: '10',
+        fee: '50',
+        note: '',
+        isValid: true,
+      };
+      expect(getRowAmount(base)).toBe(950);
+      expect(getRowAmount({ ...base, type: 'RED' })).toBe(950);
+      expect(getRowAmount({ ...base, type: 'ขายคืน' })).toBe(950);
+      expect(getRowAmount({ ...base, type: 'BUY' })).toBe(1050);
+    });
+
     it('should return exactly 2,800.00 THB for the 8 user statement transactions', () => {
       const statementRows: ParsedRow[] = [
         {

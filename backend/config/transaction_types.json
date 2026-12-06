@@ -1,0 +1,32 @@
+{
+  "BUY": [
+    "BUY",
+    "SUB",
+    "SUBSCRIPTION",
+    "SWITCH IN",
+    "SWITCH_IN",
+    "SWITCHING IN",
+    "SWI",
+    "PURCHASE",
+    "ซื้อ"
+  ],
+  "SELL": [
+    "SELL",
+    "RED",
+    "REDEMPTION",
+    "REDEEM",
+    "SWITCH OUT",
+    "SWITCH_OUT",
+    "SWITCHING OUT",
+    "SWO",
+    "TRANSFER OUT",
+    "TRANSFER_OUT",
+    "ขาย",
+    "ขายคืน"
+  ],
+  "DIVIDEND": [
+    "DIVIDEND",
+    "DIV",
+    "ปันผล"
+  ]
+}

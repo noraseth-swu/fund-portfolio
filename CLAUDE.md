@@ -36,7 +36,7 @@ npm run dev                    # รัน Vite Dev server (พอร์ต 5173
 ### Python Harvester:
 ```powershell
 cd backend/scripts
-python test_harvester.py       # รัน Unit tests ของ Harvester (10 tests)
+python test_harvester.py       # รัน Unit tests ของ Harvester (30 tests)
 python reset_db.py             # รีเซ็ตตารางธุรกรรม (ล้าง pending & transactions เก็บ user_settings และ SEC funds)
 python generate_aliases.py     # อัปเดต fund_aliases.json จากประกาศ ก.ล.ต.
 ```
