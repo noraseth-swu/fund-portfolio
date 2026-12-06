@@ -383,7 +383,7 @@ describe('PayrollTaxPage & Thai PIT Engine', () => {
     const copyBtn = await screen.findByRole('button', { name: /2025/ });
     fireEvent.click(copyBtn);
 
-    const lifeInput = await screen.findByLabelText(/7\.1/) as HTMLInputElement;
+    const lifeInput = await screen.findByLabelText(/^7\.1 /) as HTMLInputElement;
     await waitFor(() => {
       expect(lifeInput.value).toBe('15,460');
     });
@@ -399,6 +399,6 @@ describe('PayrollTaxPage & Thai PIT Engine', () => {
     await waitFor(() => {
       expect(getSummaryMock.mock.calls.length).toBeGreaterThan(callsBefore);
     });
-    expect((screen.getByLabelText(/7\.1/) as HTMLInputElement).value).toBe('15,460');
+    expect((screen.getByLabelText(/^7\.1 /) as HTMLInputElement).value).toBe('15,460');
   });
 });

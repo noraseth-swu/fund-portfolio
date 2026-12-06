@@ -112,6 +112,7 @@ export const PayrollTaxPage: React.FC<Props> = ({ isPrivacyMode = false, onBack 
   // What-If Simulator & Full-Year Forecast
   const [extraRmf, setExtraRmf] = useState<number>(0);
   const [extraThaiEsg, setExtraThaiEsg] = useState<number>(0);
+  const [extraByItem, setExtraByItem] = useState<Record<string, number>>({});
   const [extraOtherDeduction, setExtraOtherDeduction] = useState<number>(0);
   const [forecastEnabled, setForecastEnabled] = useState<boolean>(true);
   const [expectedBonus, setExpectedBonus] = useState<number>(0);
@@ -499,8 +500,24 @@ export const PayrollTaxPage: React.FC<Props> = ({ isPrivacyMode = false, onBack 
     if (!summary) return null;
     const clampedRmf = Math.min(Math.max(0, extraRmf), summary.quotas.rmf_remaining);
     const clampedEsg = Math.min(Math.max(0, extraThaiEsg), summary.quotas.thai_esg_remaining);
+
+    let checklistExtraTotal = 0;
+    for (const item of allowanceChecklist) {
+      if (item.key === 'rmf' || item.key === 'thaiesg') continue;
+      const rawExtra = Math.max(0, extraByItem[item.key] ?? 0);
+      if (rawExtra <= 0) continue;
+      let effectiveRemaining = Math.max(0, item.max - item.used);
+      if (item.key === 'pension') {
+        effectiveRemaining = Math.min(
+          effectiveRemaining,
+          Math.max(0, summary.quotas.retirement_bucket_remaining - clampedRmf)
+        );
+      }
+      checklistExtraTotal += Math.min(rawExtra, effectiveRemaining);
+    }
+
     const extraOther = Math.max(0, extraOtherDeduction);
-    const extraTotal = clampedRmf + clampedEsg + extraOther;
+    const extraTotal = clampedRmf + clampedEsg + checklistExtraTotal + extraOther;
 
     const newNetTaxable = Math.max(0, summary.with_portfolio.net_taxable_income - extraTotal);
     const { tax, marginalRate } = computeProgressiveThaiTax(newNetTaxable);
@@ -511,14 +528,16 @@ export const PayrollTaxPage: React.FC<Props> = ({ isPrivacyMode = false, onBack 
     return {
       clampedRmf,
       clampedEsg,
+      checklistExtraTotal,
       extraOther,
+      extraTotal,
       newNetTaxable,
       marginalRate,
       finalTaxPayable,
       taxSavedVsBaseline,
       netDueOrRefund,
     };
-  }, [summary, extraRmf, extraThaiEsg, extraOtherDeduction]);
+  }, [summary, allowanceChecklist, extraRmf, extraThaiEsg, extraByItem, extraOtherDeduction]);
 
   return (
     <div className="space-y-6 animate-fade-in pb-16">
@@ -1017,11 +1036,22 @@ export const PayrollTaxPage: React.FC<Props> = ({ isPrivacyMode = false, onBack 
 
             {/* Interactive What-If Inputs */}
             <div className="space-y-3 p-4 rounded-xl border border-emerald-200 dark:border-emerald-800/50 bg-emerald-50/40 dark:bg-emerald-950/15">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-                <label className="block">
-                  <span className="font-semibold text-slate-700 dark:text-slate-300 block mb-1">
-                    {t('payrollWhatIfRmf')}
-                  </span>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
+                <div className="block">
+                  <div className="flex items-center justify-between gap-1 mb-1">
+                    <span className="font-semibold text-slate-700 dark:text-slate-300 truncate">
+                      {t('payrollWhatIfRmf')}
+                    </span>
+                    {summary.quotas.rmf_remaining > 0.01 && (
+                      <button
+                        type="button"
+                        onClick={() => setExtraRmf(Math.round(summary.quotas.rmf_remaining * 100) / 100)}
+                        className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 hover:underline shrink-0 cursor-pointer"
+                      >
+                        {t('payrollWhatIfMaxBtn')}
+                      </button>
+                    )}
+                  </div>
                   <CommaNumberInput
                     value={extraRmf}
                     min={0}
@@ -1030,12 +1060,25 @@ export const PayrollTaxPage: React.FC<Props> = ({ isPrivacyMode = false, onBack 
                     ariaLabel={t('payrollWhatIfRmf')}
                     className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-xs text-right"
                   />
-                </label>
+                </div>
 
-                <label className="block">
-                  <span className="font-semibold text-slate-700 dark:text-slate-300 block mb-1">
-                    {t('payrollWhatIfThaiEsg')}
-                  </span>
+                <div className="block">
+                  <div className="flex items-center justify-between gap-1 mb-1">
+                    <span className="font-semibold text-slate-700 dark:text-slate-300 truncate">
+                      {t('payrollWhatIfThaiEsg')}
+                    </span>
+                    {summary.quotas.thai_esg_remaining > 0.01 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setExtraThaiEsg(Math.round(summary.quotas.thai_esg_remaining * 100) / 100)
+                        }
+                        className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 hover:underline shrink-0 cursor-pointer"
+                      >
+                        {t('payrollWhatIfMaxBtn')}
+                      </button>
+                    )}
+                  </div>
                   <CommaNumberInput
                     value={extraThaiEsg}
                     min={0}
@@ -1044,7 +1087,57 @@ export const PayrollTaxPage: React.FC<Props> = ({ isPrivacyMode = false, onBack 
                     ariaLabel={t('payrollWhatIfThaiEsg')}
                     className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-xs text-right"
                   />
-                </label>
+                </div>
+
+                {allowanceChecklist
+                  .filter((item) => item.key !== 'rmf' && item.key !== 'thaiesg' && item.max - item.used > 0.01)
+                  .map((item) => {
+                    const remaining =
+                      item.key === 'pension'
+                        ? Math.max(
+                            0,
+                            Math.min(
+                              item.max - item.used,
+                              summary.quotas.retirement_bucket_remaining -
+                                Math.min(Math.max(0, extraRmf), summary.quotas.rmf_remaining)
+                            )
+                          )
+                        : Math.max(0, item.max - item.used);
+                    const roundedRem = Math.round(remaining * 100) / 100;
+                    return (
+                      <div key={item.key} className="block">
+                        <div className="flex items-center justify-between gap-1 mb-1">
+                          <span
+                            className="font-semibold text-slate-700 dark:text-slate-300 truncate"
+                            title={item.label}
+                          >
+                            {item.label}
+                          </span>
+                          {roundedRem > 0 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExtraByItem((prev) => ({ ...prev, [item.key]: roundedRem }))
+                              }
+                              className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 hover:underline shrink-0 cursor-pointer"
+                            >
+                              {t('payrollWhatIfMaxBtn')}
+                            </button>
+                          )}
+                        </div>
+                        <CommaNumberInput
+                          value={extraByItem[item.key] ?? 0}
+                          min={0}
+                          max={roundedRem}
+                          onChange={(val) =>
+                            setExtraByItem((prev) => ({ ...prev, [item.key]: val }))
+                          }
+                          ariaLabel={item.label}
+                          className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-xs text-right"
+                        />
+                      </div>
+                    );
+                  })}
 
                 <label className="block">
                   <span className="font-semibold text-slate-700 dark:text-slate-300 block mb-1 truncate">
@@ -1059,6 +1152,26 @@ export const PayrollTaxPage: React.FC<Props> = ({ isPrivacyMode = false, onBack 
                   />
                 </label>
               </div>
+
+              {(extraRmf > 0 ||
+                extraThaiEsg > 0 ||
+                extraOtherDeduction > 0 ||
+                Object.values(extraByItem).some((v) => v > 0)) && (
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setExtraRmf(0);
+                      setExtraThaiEsg(0);
+                      setExtraByItem({});
+                      setExtraOtherDeduction(0);
+                    }}
+                    className="text-[11px] font-semibold text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 underline cursor-pointer"
+                  >
+                    {t('payrollWhatIfReset')}
+                  </button>
+                </div>
+              )}
 
               {whatIf && (
                 <div className="pt-2 border-t border-emerald-200 dark:border-emerald-800/40 space-y-2 text-xs">
