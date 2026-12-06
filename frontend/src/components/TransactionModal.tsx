@@ -12,6 +12,12 @@ import {
   type BrokerItem,
 } from '../lib/api';
 import { useI18n } from '../lib/i18n';
+import {
+  computeTotalAmount,
+  computeUnitsFromAmount,
+  truncateUnits4,
+} from '../lib/transactionMath';
+import { todayLocalISO } from '../lib/date';
 import { BatchTransactionTable, type BatchItem } from './BatchTransactionTable';
 import { NavDatePicker } from './NavDatePicker';
 import { useToast } from '../lib/toast';
@@ -40,7 +46,8 @@ export const TransactionModal: React.FC<Props> = ({
   // Single Entry state
   const [platform, setPlatform] = useState('KBANK');
   const [transType, setTransType] = useState('BUY');
-  const [transDate, setTransDate] = useState(() => new Date().toISOString().split('T')[0]);
+  const [transDate, setTransDate] = useState(() => todayLocalISO());
+  const [duplicatePromptOpen, setDuplicatePromptOpen] = useState(false);
   const [projId, setProjId] = useState('');
   const [fundAbbr, setFundAbbr] = useState('');
   const [totalAmount, setTotalAmount] = useState('');
@@ -55,7 +62,7 @@ export const TransactionModal: React.FC<Props> = ({
     {
       id: 'row_1',
       platform: 'KBANK',
-      transDate: new Date().toISOString().split('T')[0],
+      transDate: todayLocalISO(),
       projId: '',
       fundAbbr: '',
       fundName: '',
@@ -83,7 +90,7 @@ export const TransactionModal: React.FC<Props> = ({
       setEntryMode('single');
       setPlatform(editTransaction.platform || 'KBANK');
       setTransType(editTransaction.trans_type || 'BUY');
-      const dt = editTransaction.trans_date || new Date().toISOString().split('T')[0];
+      const dt = editTransaction.trans_date || todayLocalISO();
       setTransDate(dt);
       const pid = editTransaction.proj_id || '';
       setProjId(pid);
@@ -115,7 +122,7 @@ export const TransactionModal: React.FC<Props> = ({
       setEntryMode('single');
       setPlatform('KBANK');
       setTransType('BUY');
-      setTransDate(new Date().toISOString().split('T')[0]);
+      setTransDate(todayLocalISO());
       setProjId(prefillFund.proj_id);
       setFundAbbr(prefillFund.fund_abbr);
       setSearchQuery(prefillFund.fund_abbr);
@@ -127,7 +134,7 @@ export const TransactionModal: React.FC<Props> = ({
     } else {
       setPlatform('KBANK');
       setTransType('BUY');
-      setTransDate(new Date().toISOString().split('T')[0]);
+      setTransDate(todayLocalISO());
       setProjId('');
       setFundAbbr('');
       setSearchQuery('');
@@ -139,10 +146,14 @@ export const TransactionModal: React.FC<Props> = ({
     }
   }, [editTransaction, prefillFund, isOpen]);
 
-  // AIMC Standard: truncate units to 4 decimal places
-  const truncate4 = (num: number): string => {
-    if (isNaN(num) || !isFinite(num)) return '';
-    return (Math.floor(num * 10000) / 10000).toFixed(4);
+  const handleTransTypeChange = (nextType: string) => {
+    setTransType(nextType);
+    const u = parseFloat(units);
+    const p = parseFloat(unitPrice);
+    const f = parseFloat(fee) || 0;
+    if (!isNaN(u) && u > 0 && !isNaN(p) && p > 0) {
+      setTotalAmount(computeTotalAmount(nextType, u, p, f).toFixed(2));
+    }
   };
 
   const handleTotalAmountChange = (val: string) => {
@@ -151,8 +162,7 @@ export const TransactionModal: React.FC<Props> = ({
     const p = parseFloat(unitPrice);
     const f = parseFloat(fee) || 0;
     if (!isNaN(amt) && amt > 0 && !isNaN(p) && p > 0) {
-      const netAmt = Math.max(0, amt - f);
-      setUnits(truncate4(netAmt / p));
+      setUnits(truncateUnits4(computeUnitsFromAmount(transType, amt, p, f)));
     }
   };
 
@@ -162,7 +172,7 @@ export const TransactionModal: React.FC<Props> = ({
     const p = parseFloat(unitPrice);
     const f = parseFloat(fee) || 0;
     if (!isNaN(u) && u > 0 && !isNaN(p) && p > 0) {
-      setTotalAmount((u * p + f).toFixed(2));
+      setTotalAmount(computeTotalAmount(transType, u, p, f).toFixed(2));
     }
   };
 
@@ -174,10 +184,9 @@ export const TransactionModal: React.FC<Props> = ({
     const f = parseFloat(fee) || 0;
     if (!isNaN(p) && p > 0) {
       if (!isNaN(amt) && amt > 0) {
-        const netAmt = Math.max(0, amt - f);
-        setUnits(truncate4(netAmt / p));
+        setUnits(truncateUnits4(computeUnitsFromAmount(transType, amt, p, f)));
       } else if (!isNaN(u) && u > 0) {
-        setTotalAmount((u * p + f).toFixed(2));
+        setTotalAmount(computeTotalAmount(transType, u, p, f).toFixed(2));
       }
     }
   };
@@ -187,9 +196,11 @@ export const TransactionModal: React.FC<Props> = ({
     const f = parseFloat(val) || 0;
     const amt = parseFloat(totalAmount);
     const p = parseFloat(unitPrice);
-    if (!isNaN(amt) && amt > 0 && !isNaN(p) && p > 0) {
-      const netAmt = Math.max(0, amt - f);
-      setUnits(truncate4(netAmt / p));
+    const u = parseFloat(units);
+    if (!isNaN(u) && u > 0 && !isNaN(p) && p > 0 && (transType === 'SELL' || isNaN(amt) || amt <= 0)) {
+      setTotalAmount(computeTotalAmount(transType, u, p, f).toFixed(2));
+    } else if (!isNaN(amt) && amt > 0 && !isNaN(p) && p > 0) {
+      setUnits(truncateUnits4(computeUnitsFromAmount(transType, amt, p, f)));
     }
   };
 
@@ -275,9 +286,9 @@ export const TransactionModal: React.FC<Props> = ({
     fetchNavForDate(fund.proj_id, abbr, transDate);
   };
 
-  const handleSingleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const submitSingle = async (allowDuplicate = false) => {
     setError(null);
+    setDuplicatePromptOpen(false);
 
     const targetProjId = (projId || searchQuery).trim();
     if (!targetProjId) {
@@ -286,7 +297,7 @@ export const TransactionModal: React.FC<Props> = ({
     }
 
     let finalUnits = units;
-    let finalUnitPrice = unitPrice;
+    const finalUnitPrice = unitPrice;
     let finalAmount = totalAmount;
 
     const parsedAmount = parseFloat(finalAmount);
@@ -296,14 +307,13 @@ export const TransactionModal: React.FC<Props> = ({
 
     // Smart auto-calculation if units is missing but totalAmount & unitPrice are present
     if ((!finalUnits || isNaN(parsedUnits) || parsedUnits <= 0) && !isNaN(parsedAmount) && parsedAmount > 0 && !isNaN(parsedPrice) && parsedPrice > 0) {
-      const netAmt = Math.max(0, parsedAmount - parsedFee);
-      finalUnits = truncate4(netAmt / parsedPrice);
+      finalUnits = truncateUnits4(computeUnitsFromAmount(transType, parsedAmount, parsedPrice, parsedFee));
       setUnits(finalUnits);
     }
 
     // Smart auto-calculation if totalAmount is missing but units & unitPrice are present
     if ((!finalAmount || isNaN(parsedAmount) || parsedAmount <= 0) && !isNaN(parsedUnits) && parsedUnits > 0 && !isNaN(parsedPrice) && parsedPrice > 0) {
-      finalAmount = (parsedUnits * parsedPrice + parsedFee).toFixed(2);
+      finalAmount = computeTotalAmount(transType, parsedUnits, parsedPrice, parsedFee).toFixed(2);
       setTotalAmount(finalAmount);
     }
 
@@ -319,7 +329,7 @@ export const TransactionModal: React.FC<Props> = ({
 
     const calculatedTotal = finalAmount && parseFloat(finalAmount) > 0
       ? parseFloat(finalAmount).toFixed(2)
-      : (parseFloat(finalUnits) * parseFloat(finalUnitPrice) + parsedFee).toFixed(2);
+      : computeTotalAmount(transType, parseFloat(finalUnits), parseFloat(finalUnitPrice), parsedFee).toFixed(2);
 
     setLoading(true);
     try {
@@ -337,7 +347,7 @@ export const TransactionModal: React.FC<Props> = ({
           note,
         });
       } else {
-        await createTransaction({
+        const res = await createTransaction({
           proj_id: targetProjId,
           fund_abbr: fundAbbr || searchQuery.trim(),
           platform,
@@ -348,7 +358,12 @@ export const TransactionModal: React.FC<Props> = ({
           total_amount: calculatedTotal,
           fee: fee || '0',
           note,
+          allow_duplicate: allowDuplicate,
         });
+        if (res && res.inserted === false) {
+          setDuplicatePromptOpen(true);
+          return;
+        }
       }
 
       onSuccess({
@@ -359,10 +374,19 @@ export const TransactionModal: React.FC<Props> = ({
       });
       onClose();
     } catch (err: any) {
-      setError(err.message || t('saveError'));
+      if (err?.isDuplicate || err?.status === 409) {
+        setDuplicatePromptOpen(true);
+      } else {
+        setError(err.message || t('saveError'));
+      }
     } finally {
       setLoading(false);
     }
+  };
+
+  const handleSingleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await submitSingle(false);
   };
 
   const handleBatchSaveDirect = async () => {
@@ -387,7 +411,7 @@ export const TransactionModal: React.FC<Props> = ({
           trans_date: r.transDate,
           units: r.units,
           unit_price: r.unitPrice,
-          total_amount: (u * p + f).toFixed(2),
+          total_amount: computeTotalAmount(r.transType, u, p, f).toFixed(2),
           fee: r.fee || '0',
           note: r.note,
         };
@@ -430,7 +454,7 @@ export const TransactionModal: React.FC<Props> = ({
           trans_date: r.transDate,
           units: r.units,
           unit_price: r.unitPrice,
-          total_amount: (u * p + f).toFixed(2),
+          total_amount: computeTotalAmount(r.transType, u, p, f).toFixed(2),
           fee: r.fee || '0',
           note: r.note,
           sync_batch_id: 'manual_batch',
@@ -527,6 +551,32 @@ export const TransactionModal: React.FC<Props> = ({
           )}
         </div>
 
+        {duplicatePromptOpen && (
+          <div className="mb-4 p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200 text-xs space-y-2.5">
+            <div className="font-bold flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+              <span>{t('txDuplicateTitle')}</span>
+            </div>
+            <p className="text-amber-800 dark:text-amber-200/90">{t('txDuplicateDesc')}</p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setDuplicatePromptOpen(false)}
+                className="px-3 py-1.5 rounded-lg border border-amber-300 dark:border-amber-700 font-semibold hover:bg-amber-100 dark:hover:bg-amber-900/40 cursor-pointer"
+              >
+                {t('btnCancel')}
+              </button>
+              <button
+                type="button"
+                onClick={() => submitSingle(true)}
+                className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-bold cursor-pointer"
+              >
+                {t('txConfirmDuplicateBtn')}
+              </button>
+            </div>
+          </div>
+        )}
+
         {error && (
           <div className="mb-4 p-3 rounded-xl bg-rose-950/60 border border-rose-800 text-rose-300 text-xs flex items-center gap-2">
             <AlertCircle className="w-4 h-4 shrink-0" />
@@ -603,7 +653,7 @@ export const TransactionModal: React.FC<Props> = ({
                 <div className="flex gap-2">
                   <button
                     type="button"
-                    onClick={() => setTransType('BUY')}
+                    onClick={() => handleTransTypeChange('BUY')}
                     className={`flex-1 py-2 rounded-xl font-bold border transition cursor-pointer ${
                       transType === 'BUY'
                         ? 'bg-emerald-50 border-emerald-500 text-emerald-700 dark:bg-emerald-500/20 dark:border-emerald-500 dark:text-emerald-400'
@@ -614,7 +664,7 @@ export const TransactionModal: React.FC<Props> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => setTransType('SELL')}
+                    onClick={() => handleTransTypeChange('SELL')}
                     className={`flex-1 py-2 rounded-xl font-bold border transition cursor-pointer ${
                       transType === 'SELL'
                         ? 'bg-rose-50 border-rose-500 text-rose-700 dark:bg-rose-500/20 dark:border-rose-500 dark:text-rose-400'
@@ -802,7 +852,33 @@ export const TransactionModal: React.FC<Props> = ({
             </div>
 
             {/* Inline validation / error feedback right above submit buttons */}
-            {error && (
+            {duplicatePromptOpen && (
+          <div className="mb-4 p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200 text-xs space-y-2.5">
+            <div className="font-bold flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+              <span>{t('txDuplicateTitle')}</span>
+            </div>
+            <p className="text-amber-800 dark:text-amber-200/90">{t('txDuplicateDesc')}</p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setDuplicatePromptOpen(false)}
+                className="px-3 py-1.5 rounded-lg border border-amber-300 dark:border-amber-700 font-semibold hover:bg-amber-100 dark:hover:bg-amber-900/40 cursor-pointer"
+              >
+                {t('btnCancel')}
+              </button>
+              <button
+                type="button"
+                onClick={() => submitSingle(true)}
+                className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-bold cursor-pointer"
+              >
+                {t('txConfirmDuplicateBtn')}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {error && (
               <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs flex items-center gap-2 animate-in fade-in">
                 <AlertCircle className="w-4 h-4 shrink-0 text-rose-600 dark:text-rose-400" />
                 <span className="font-semibold">{error}</span>

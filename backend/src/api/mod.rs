@@ -6,11 +6,12 @@ pub mod statement_reconcile;
 use crate::db::DbPool;
 use axum::{
     Router,
+    http::{HeaderName, HeaderValue, Method, header},
     routing::{delete, get, patch, post, put},
 };
 use std::path::Path;
 use std::sync::Arc;
-use tower_http::cors::{Any, CorsLayer};
+use tower_http::cors::{AllowOrigin, CorsLayer};
 use tower_http::services::{ServeDir, ServeFile};
 use tower_http::trace::TraceLayer;
 
@@ -18,15 +19,45 @@ pub struct AppState {
     pub pool: DbPool,
     pub api_key: String,
     pub gemini_api_key: String,
-    pub email_sync_pid: Arc<tokio::sync::Mutex<Option<u32>>>,
+    pub email_sync_pids: Arc<tokio::sync::Mutex<std::collections::HashMap<String, u32>>>,
 }
 
 pub fn create_router(state: Arc<AppState>) -> Router {
-    // กำหนด CORS ให้ Frontend เข้าถึงได้
+    let allowed_origins_raw = std::env::var("ALLOWED_ORIGINS").unwrap_or_default();
+    let parsed_origins: Vec<HeaderValue> = allowed_origins_raw
+        .split(',')
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .filter_map(|s| HeaderValue::from_str(s).ok())
+        .collect();
+
+    let cors_origin = if !parsed_origins.is_empty() {
+        AllowOrigin::list(parsed_origins)
+    } else if auth::allow_insecure_dev_auth() {
+        AllowOrigin::any()
+    } else {
+        // Strict default: only allow explicit localhost origins if ALLOWED_ORIGINS is unset
+        AllowOrigin::list([
+            HeaderValue::from_static("http://localhost:5173"),
+            HeaderValue::from_static("http://localhost:8080"),
+        ])
+    };
+
     let cors = CorsLayer::new()
-        .allow_origin(Any)
-        .allow_methods(Any)
-        .allow_headers(Any);
+        .allow_origin(cors_origin)
+        .allow_methods([
+            Method::GET,
+            Method::POST,
+            Method::PUT,
+            Method::PATCH,
+            Method::DELETE,
+            Method::OPTIONS,
+        ])
+        .allow_headers([
+            header::AUTHORIZATION,
+            header::CONTENT_TYPE,
+            HeaderName::from_static("x-user-id"),
+        ]);
 
     let mut router = Router::new()
         // Health check
@@ -125,7 +156,7 @@ pub fn create_router(state: Arc<AppState>) -> Router {
         )
         .route(
             "/api/payroll/records/{id}",
-            delete(payroll_tax::delete_payroll_record),
+            put(payroll_tax::update_payroll_record).delete(payroll_tax::delete_payroll_record),
         )
         .route("/api/tax/summary", get(payroll_tax::get_tax_summary))
         .route(

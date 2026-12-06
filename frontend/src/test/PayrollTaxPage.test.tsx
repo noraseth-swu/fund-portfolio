@@ -20,6 +20,8 @@ vi.mock('../lib/api', async (importOriginal) => {
   return {
     ...actual,
     parsePayrollSlip: vi.fn(),
+    updatePayrollRecord: vi.fn().mockResolvedValue({ success: true, id: 'pr-1', pay_month: '2026-12' }),
+    deletePayrollRecord: vi.fn().mockResolvedValue({ success: true }),
     getPayrollRecords: vi.fn().mockResolvedValue({
       tax_year: 2026,
       records: [
@@ -400,5 +402,52 @@ describe('PayrollTaxPage & Thai PIT Engine', () => {
       expect(getSummaryMock.mock.calls.length).toBeGreaterThan(callsBefore);
     });
     expect((screen.getByLabelText(/^7\.1 /) as HTMLInputElement).value).toBe('15,460');
+  });
+
+  it('updates existing PDF row by id preserving source_type and confirms before deleting', async () => {
+    const updateMock = vi.mocked(api.updatePayrollRecord);
+    const deleteMock = vi.mocked(api.deletePayrollRecord);
+    updateMock.mockClear();
+    deleteMock.mockClear();
+
+    render(
+      <ToastProvider>
+        <I18nProvider>
+          <PayrollTaxPage isPrivacyMode={false} />
+        </I18nProvider>
+      </ToastProvider>
+    );
+
+    const editBtn = await screen.findByLabelText(/Edit 2026-11|แก้ไขเดือน 2026-11/i);
+    fireEvent.click(editBtn);
+
+    const monthInput = screen.getByDisplayValue('2026-11') as HTMLInputElement;
+    fireEvent.change(monthInput, { target: { value: '2026-12' } });
+
+    const saveBtn = screen.getByRole('button', { name: /Save to Ledger|ยืนยันบันทึกลงประวัติรายเดือน/i });
+    fireEvent.click(saveBtn);
+
+    await waitFor(() => {
+      expect(updateMock).toHaveBeenCalledWith(
+        'pr-1',
+        expect.objectContaining({
+          pay_month: '2026-12',
+          source_type: 'PDF',
+        })
+      );
+    });
+
+    // Delete must open confirmation dialog first and NOT delete immediately
+    const deleteBtn = screen.getByLabelText(/Delete 2026-11|ลบเดือน 2026-11/i);
+    fireEvent.click(deleteBtn);
+    expect(deleteMock).not.toHaveBeenCalled();
+
+    const dialog = await screen.findByRole('dialog');
+    const confirmDeleteBtn = dialog.querySelector('button.bg-rose-600') as HTMLButtonElement;
+    fireEvent.click(confirmDeleteBtn);
+
+    await waitFor(() => {
+      expect(deleteMock).toHaveBeenCalledWith('pr-1');
+    });
   });
 });

@@ -31,10 +31,27 @@ impl CalculationEngine {
             })
         });
 
+        fn is_sec_proj_id(p_upper: &str) -> bool {
+            let Some(rest) = p_upper.strip_prefix('M') else {
+                return false;
+            };
+            let Some((left, right)) = rest.split_once('_') else {
+                return false;
+            };
+            !left.is_empty()
+                && !right.is_empty()
+                && left.chars().all(|c| c.is_ascii_digit())
+                && right.chars().all(|c| c.is_ascii_digit())
+        }
+
         fn is_stock_asset(proj_id: &str, fund_abbr: &str, platform: &str) -> bool {
             let p_upper = proj_id.to_uppercase();
             let f_upper = fund_abbr.to_uppercase();
             let plat_upper = platform.to_uppercase();
+
+            if is_sec_proj_id(&p_upper) {
+                return false;
+            }
 
             let common_fund_prefixes = [
                 "SCB", "K-", "KT-", "T-", "B-", "ONE-", "ASP-", "LH-", "DAOL-", "UOB-", "PRINCIPAL", "ES-", "KF-",
@@ -56,8 +73,7 @@ impl CalculationEngine {
             }
 
             let is_dime = plat_upper == "DIME" || plat_upper == "DIME!";
-            let is_ticker_shape = (!p_upper.starts_with('M') || p_upper == "MSFT")
-                && f_upper.len() <= 5
+            let is_ticker_shape = f_upper.len() <= 5
                 && f_upper.chars().all(|c| c.is_ascii_alphabetic());
 
             is_dime && is_ticker_shape
@@ -136,7 +152,8 @@ impl CalculationEngine {
                 }
                 TransactionType::Sell => {
                     let units_to_sell = tx.units.abs();
-                    let net_proceeds = tx.total_amount.abs() - tx.fee.abs();
+                    // total_amount for SELL represents net proceeds received (units * price - fee)
+                    let net_proceeds = tx.total_amount.abs();
 
                     if tracker.units > Decimal::ZERO {
                         let avg_cost = tracker.total_cost / tracker.units;
@@ -771,5 +788,82 @@ mod tests {
         // Oversell: 1,440 - clamped cost (1,000) = 440 gain
         // Total realized PL = 600 + 440 = 1,040
         assert_eq!(summary.total_realized_pl, dec!(1040.0));
+    }
+
+    #[test]
+    fn test_m_ticker_stocks_are_classified_as_stocks_and_sec_proj_ids_as_funds() {
+        let buy_meta = Transaction {
+            id: "tx-meta".to_string(),
+            idempotency_key: None,
+            proj_id: "META".to_string(),
+            fund_abbr: Some("META".to_string()),
+            platform: super::super::models::Platform::Dime,
+            trans_type: TransactionType::Buy,
+            trans_date: "2026-01-10".to_string(),
+            units: dec!(1.0),
+            unit_price: dec!(600.0),
+            total_amount: dec!(20400.0),
+            fee: dec!(0),
+            note: None,
+        };
+        let buy_sec_fund = Transaction {
+            id: "tx-sec".to_string(),
+            idempotency_key: None,
+            proj_id: "M0643_2555".to_string(),
+            fund_abbr: Some("SCBS&P500E".to_string()),
+            platform: super::super::models::Platform::Dime,
+            trans_type: TransactionType::Buy,
+            trans_date: "2026-01-10".to_string(),
+            units: dec!(10.0),
+            unit_price: dec!(40.0),
+            total_amount: dec!(400.0),
+            fee: dec!(0),
+            note: None,
+        };
+        let mut nav_map = HashMap::new();
+        nav_map.insert("M0643_2555".to_string(), ("SCBS&P500E".to_string(), None, dec!(40.0), None));
+
+        let summary = CalculationEngine::calculate_portfolio(vec![buy_meta, buy_sec_fund], &nav_map);
+        let meta_pos = summary.holdings.iter().find(|h| h.proj_id == "META").unwrap();
+        let fund_pos = summary.holdings.iter().find(|h| h.proj_id == "M0643_2555").unwrap();
+        assert_eq!(meta_pos.asset_type, "STOCK");
+        assert_eq!(meta_pos.market_value, dec!(20400.0));
+        assert_eq!(fund_pos.asset_type, "FUND");
+    }
+
+    #[test]
+    fn test_sell_realized_pl_subtracts_fee_accurately() {
+        let buy = Transaction {
+            id: "tx-buy".to_string(),
+            idempotency_key: None,
+            proj_id: "TEST".to_string(),
+            fund_abbr: Some("TEST".to_string()),
+            platform: super::super::models::Platform::Scb,
+            trans_type: TransactionType::Buy,
+            trans_date: "2026-01-01".to_string(),
+            units: dec!(100.0),
+            unit_price: dec!(9.0),
+            total_amount: dec!(900.0),
+            fee: dec!(0),
+            note: None,
+        };
+        // Sell 100 units @ 10 with fee 50 -> net proceeds total_amount = 950 -> Realized P/L = 950 - 900 = +50
+        let sell = Transaction {
+            id: "tx-sell".to_string(),
+            idempotency_key: None,
+            proj_id: "TEST".to_string(),
+            fund_abbr: Some("TEST".to_string()),
+            platform: super::super::models::Platform::Scb,
+            trans_type: TransactionType::Sell,
+            trans_date: "2026-02-01".to_string(),
+            units: dec!(100.0),
+            unit_price: dec!(10.0),
+            total_amount: dec!(950.0),
+            fee: dec!(50.0),
+            note: None,
+        };
+        let nav_map = HashMap::new();
+        let summary = CalculationEngine::calculate_portfolio(vec![buy, sell], &nav_map);
+        assert_eq!(summary.total_realized_pl, dec!(50.0));
     }
 }

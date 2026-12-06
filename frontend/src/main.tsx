@@ -6,6 +6,7 @@ import './index.css'
 import App from './App.tsx'
 import { I18nProvider, getInitialLocale, translations } from './lib/i18n'
 import { ToastProvider } from './lib/toast'
+import { ConfirmProvider } from './lib/confirm'
 
 const SENTRY_DSN = import.meta.env.VITE_SENTRY_DSN || import.meta.env.SENTRY_DSN;
 if (SENTRY_DSN && typeof SENTRY_DSN === 'string' && SENTRY_DSN.trim().startsWith('http')) {
@@ -64,7 +65,9 @@ createRoot(document.getElementById('root')!).render(
       <ClerkProvider publishableKey={PUBLISHABLE_KEY} afterSignOutUrl="/">
         <I18nProvider>
           <ToastProvider>
-            <App />
+            <ConfirmProvider>
+              <App />
+            </ConfirmProvider>
           </ToastProvider>
         </I18nProvider>
       </ClerkProvider>

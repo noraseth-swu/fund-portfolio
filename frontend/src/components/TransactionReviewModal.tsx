@@ -23,9 +23,11 @@ import {
   type PendingTransaction,
 } from '../lib/api';
 import { FundSearchCombobox } from './FundSearchCombobox';
+import { todayLocalISO } from '../lib/date';
 import { NavDatePicker } from './NavDatePicker';
 import { useI18n } from '../lib/i18n';
 import { useToast } from '../lib/toast';
+import { useConfirm } from '../lib/confirm';
 
 interface Props {
   isOpen: boolean;
@@ -50,6 +52,7 @@ export const TransactionReviewModal: React.FC<Props> = ({
 }) => {
   const { t } = useI18n();
   const toast = useToast();
+  const confirm = useConfirm();
   const [items, setItems] = useState<PendingTransaction[]>([]);
   const [loading, setLoading] = useState(true);
   const [confirmAction, setConfirmAction] = useState<{ type: 'commit_all' | 'delete_selected'; count: number } | null>(null);
@@ -241,7 +244,7 @@ export const TransactionReviewModal: React.FC<Props> = ({
     proj_id: '',
     fund_abbr: '',
     trans_type: 'BUY',
-    trans_date: new Date().toISOString().split('T')[0],
+    trans_date: todayLocalISO(),
     units: '',
     unit_price: '',
     total_amount: '',
@@ -254,8 +257,14 @@ export const TransactionReviewModal: React.FC<Props> = ({
     try {
       const data = await getPendingTransactions('PENDING');
       setItems(data);
-      // Select all by default
-      setSelectedIds(new Set(data.map((d) => d.id)));
+      // Pre-select only EXACT matches by default; require manual review for FUZZY/NONE
+      setSelectedIds(
+        new Set(
+          data
+            .filter((d) => (d.match_confidence || '').toUpperCase() === 'EXACT')
+            .map((d) => d.id)
+        )
+      );
     } catch (err: any) {
       console.error(err);
       setMessage({ type: 'error', text: err?.message || 'Failed to load pending transactions' });
@@ -486,6 +495,8 @@ export const TransactionReviewModal: React.FC<Props> = ({
 
   // Delete single row
   const handleDeleteRow = async (id: string) => {
+    const ok = await confirm({ message: t('txReviewDeleteConfirm'), variant: 'danger' });
+    if (!ok) return;
     try {
       await deletePendingTransaction(id);
       setItems((prev) => prev.filter((i) => i.id !== id));
@@ -603,7 +614,7 @@ export const TransactionReviewModal: React.FC<Props> = ({
         proj_id: '',
         fund_abbr: '',
         trans_type: 'BUY',
-        trans_date: new Date().toISOString().split('T')[0],
+        trans_date: todayLocalISO(),
         units: '',
         unit_price: '',
         total_amount: '',

@@ -59,13 +59,21 @@ impl TransactionType {
         }
     }
 
-    pub fn from_str(s: &str) -> Self {
-        match s.to_uppercase().as_str() {
-            "BUY" => TransactionType::Buy,
-            "SELL" => TransactionType::Sell,
-            "DIVIDEND" | "DIV" => TransactionType::Dividend,
-            _ => TransactionType::Buy,
+    pub fn try_from_str(s: &str) -> Result<Self, String> {
+        match s.trim().to_uppercase().as_str() {
+            "BUY" | "SUB" | "SUBSCRIPTION" | "SWITCH IN" | "SWITCH_IN" | "SWI" | "PURCHASE" | "ซื้อ" => {
+                Ok(TransactionType::Buy)
+            }
+            "SELL" | "RED" | "REDEMPTION" | "SWITCH OUT" | "SWITCH_OUT" | "SWO" | "ขาย" | "ขายคืน" => {
+                Ok(TransactionType::Sell)
+            }
+            "DIVIDEND" | "DIV" | "ปันผล" => Ok(TransactionType::Dividend),
+            other => Err(format!("Unknown transaction type: {}", other)),
         }
+    }
+
+    pub fn from_str(s: &str) -> Self {
+        Self::try_from_str(s).unwrap_or(TransactionType::Buy)
     }
 }
 

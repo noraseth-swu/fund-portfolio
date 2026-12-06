@@ -1,7 +1,7 @@
 # Fund Portfolio Management System: Updated Engineering Roadmap
 
-**Document Version:** 2.1  
-**Updated:** 2026-11-18  
+**Document Version:** 2.2  
+**Updated:** 2026-12-06  
 **Status:** Active & Aligned with Slices 1–35 (Phases 1, 2, 5 Completed 100%; Phase 3 Next Priority)  
 **Reference Documents:** [tasks/plan.md](file:///d:/git/fund-portfolio/tasks/plan.md), [tasks/todo.md](file:///d:/git/fund-portfolio/tasks/todo.md), [spec.md](file:///d:/git/fund-portfolio/spec.md)
 
@@ -191,7 +191,53 @@ flowchart TD
    - `POST /api/market/sync` & `POST /api/market/backfill`
 4. **[x] Milestone 37.4: Frontend "Fund Explorer / NAV Board" Page (`FundExplorerPage` & `FundDetailModal`)**
    - แท็บใหม่บน Navbar + ตารางเปรียบเทียบกองทุนทั้งตลาด, กราฟ Total Return, Peers, Concentration Warning, Factsheet PDF, และปุ่ม `+ Buy` เข้าพอร์ต
-5. **ต่อยอดสู่ Phase 3 (Portfolio Analytics):**
+### Slice 38: Payroll Tax Ledger Integrity Fixes (จาก Code Review 2026-12-06 — รายละเอียดใน [tasks/todo.md](file:///d:/git/fund-portfolio/tasks/todo.md))
+พบบั๊กเดิม 3 ข้อในตารางบัญชีเงินเดือน (`PayrollTaxPage.tsx`) ซึ่งกระทบความถูกต้องของตัวเลขภาษีที่ Phase 4 (Tax Optimization) จะต่อยอด จึงควรแก้ก่อนเริ่ม Phase 4
+1. **[x] 38.1 (High): แก้เดือนแล้วได้แถวซ้ำ ภาษีทั้งปีถูกนับซ้ำ**
+   - **Issue:** ปุ่ม Edit ส่ง draft ไม่มี `id` ส่วน backend upsert ด้วย `ON CONFLICT(user_id, pay_month)` เปลี่ยนเดือนจึงได้แถวใหม่โดยแถวเดิมยังอยู่
+   - **Solution:** เพิ่ม endpoint อัปเดตตาม `id` (คืน 409 ถ้าเดือนชน) หรือลบแถวเดิมหลังบันทึกสำเร็จเมื่อเดือนเปลี่ยน
+2. **[x] 38.2 (Medium): ปุ่มลบรายการไม่มีขั้นยืนยัน**
+   - **Issue:** กดถังขยะครั้งเดียวลบถาวร และปุ่มอยู่ติดกับ Edit
+   - **Solution:** ใช้ Confirm Modal ที่มีอยู่ก่อนเรียก `deletePayrollRecord` พร้อมข้อความ TH/EN
+3. **[x] 38.3 (Low): แก้แถวจาก slip PDF แล้ว `source_type` เปลี่ยนเป็น `MANUAL`**
+   - **Issue:** inline editor ส่ง `'MANUAL'` ตายตัว
+   - **Solution:** เก็บ `source_type` เดิมไว้ใน draft แล้วส่งค่านั้นตอนบันทึก
+
+### Slice 39: Security Hardening & Financial Calculation Correctness (จาก Full-Project Code Review 2026-12-06 — รายละเอียดใน [tasks/todo.md](file:///d:/git/fund-portfolio/tasks/todo.md))
+**ต้องทำก่อนงานอื่นทั้งหมด** เพราะระบบเปิดบนอินเทอร์เน็ตผ่าน Cloudflare Tunnel และตัวเลขพอร์ตบางส่วนผิด ซึ่งขัดกับสมมติฐาน "Reconcile ตรง 100%" ที่ Phase 3 ใช้เป็นฐาน
+1. **[x] 39.1 (Critical) Authentication bypass**
+   - **Issue:** backend เชื่อ `X-User-Id` จาก client และไม่ตรวจลายเซ็น JWT ใครก็อ่าน/แก้/ลบข้อมูลของผู้ใช้อื่นได้
+   - **Solution:** ตรวจ JWT ด้วย JWKS ของ Clerk, ตัด `X-User-Id`/`default_user` ใน production, จำกัด CORS (ระหว่างนี้เปิด Cloudflare Access บังหน้า)
+2. **[x] 39.2 (Critical) หุ้นสหรัฐฯ ที่ ticker ขึ้นต้นด้วย M ถูกนับเป็นกองทุน** มูลค่าหาย ~97% → แยกด้วยรูปแบบ proj_id ของ SEC แทนตัวอักษรแรก
+3. **[x] 39.3 (Critical) รายการ SELL คิดค่าธรรมเนียมผิดทิศ** Realized P/L สูงเกินจริง → ใช้สูตร `units*price - fee` สำหรับ SELL ให้ตรงกับ engine
+4. **[x] 39.4 (Critical) รายการซ้ำถูกทิ้งเงียบๆ แต่ขึ้นว่าบันทึกสำเร็จ** → ตอบ 409 หรือเช็ค `inserted` แล้วถามผู้ใช้
+5. **[x] 39.5–39.11 (High)**
+   - ประเภทรายการที่ไม่รู้จักถูกนับเป็น BUY
+   - ค่าลับของ harvester อยู่ใน argv
+   - Email Sync ไม่แยกตามผู้ใช้
+   - วันที่ UTC ก่อน 07:00 น.
+   - เพดาน Thai ESGX
+   - เพดาน PVD 15%
+   - `update_transaction` ชน UNIQUE
+6. **[x] 39.12 (Rule) การคำนวณภาษีใช้ `f64`** → ย้ายไป `rust_decimal::Decimal`
+
+### Slice 40: UI/UX & Accessibility Overhaul (จาก Full-Project UI/UX Review 2026-12-06 — รายละเอียดใน [tasks/todo.md](file:///d:/git/fund-portfolio/tasks/todo.md))
+ทำหลัง Slice 39 ควรทำก่อนหรือคู่กับ Phase 3 เพื่อให้กราฟและหน้าใหม่ใช้คอมโพเนนต์กลางชุดเดียวกัน
+1. **[x] A. ปัญหาร่วมทั้งแอป (40.1–40.8)**
+   - **Issue:** modal 12 ตัวไม่รองรับ Esc/focus trap, การลบไม่สม่ำเสมอ (`confirm()`/`alert()`/ไม่ถาม), ตัวอักษร 8–10px 68 จุด, ไม่มี focus indicator, ปุ่มไอคอนเล็กกว่า 44px, ข้อความยังไม่ผ่าน i18n, ธีมสว่างพึ่ง CSS override, animation กะพริบตลอด
+   - **Solution:** สร้าง `<Modal>` และ `useConfirm()` กลาง, กำหนดขนาดตัวอักษร/focus ring/ขนาดปุ่มขั้นต่ำ, ย้ายไปใช้คู่คลาส `dark:`, เคารพ `prefers-reduced-motion`
+2. **[x] B. Navigation (40.9–40.11)**
+   - **Issue:** หน้าปัจจุบันไม่อยู่ใน URL (refresh/Back หลุด), header ล้นบนมือถือ, การ์ดแพลตฟอร์มกด Tab ไม่ถึง
+   - **Solution:** hash route, ปรับ header/bottom tab บนมือถือ, ใช้ `<button aria-pressed>` และ `aria-current`
+3. **[x] C. แต่ละหน้า (40.12–40.14)**
+   - **Issue:** Review Queue เลือกทุกรายการไว้ก่อน, Fund Explorer ดึง 20,000 แถว, หน้าประวัติไม่แบ่งหน้า
+   - **Solution:** เลือกไว้เฉพาะ `EXACT`, ตัดตัวเลือก "ทั้งหมด" หรือ virtualize, แบ่งหน้า
+4. **[x] D. หน้าภาษีเงินเดือน (40.15–40.24)**
+   - **Issue:** ตารางกระพริบตอนพิมพ์โบนัส, checkbox ชื่อซ้ำทำงานต่างกัน, dropzone ลากวางไม่ได้, ฟอร์มเพิ่ม/แก้ไขสับสน, ช่องเดือนไม่ validate, ปีภาษีฮาร์ดโค้ด, แก้ค่าลดหย่อนได้สองที่
+   - **Solution:** debounce + โหลดเฉพาะ summary, รวม checkbox, รองรับ drag & drop, แยกหัวข้อฟอร์ม, `<input type="month">`, คำนวณปีจากวันปัจจุบัน, เหลือที่แก้ค่าลดหย่อนที่เดียว
+
+### ต่อยอดหลัง Slice 37–40
+1. **ต่อยอดสู่ Phase 3 (Portfolio Analytics):**
    - **Milestone 3.1:** กราฟมูลค่าพอร์ตย้อนหลัง (`/api/portfolio/history`)
    - **Milestone 3.2:** Asset Allocation Donut Chart แยกตาม **Region / Theme / FX Hedge** โดยใช้ข้อมูลจาก `fund_metadata`
 

@@ -17,6 +17,7 @@ import {
 import {
   getPayrollRecords,
   upsertPayrollRecord,
+  updatePayrollRecord,
   deletePayrollRecord,
   parsePayrollSlip,
   getTaxSummary,
@@ -29,6 +30,7 @@ import {
 import { extractTextFromPdf, arrayBufferToBase64 } from '../lib/pdfParser';
 import { useI18n } from '../lib/i18n';
 import { useToast } from '../lib/toast';
+import { useConfirm } from '../lib/confirm';
 import * as Sentry from '@sentry/react';
 import { PasswordPromptCard } from './import/PasswordPromptCard';
 import { CommaNumberInput } from './CommaNumberInput';
@@ -88,8 +90,14 @@ const emptyDraft = (year: number): ParsedPayrollDraft => ({
 export const PayrollTaxPage: React.FC<Props> = ({ isPrivacyMode = false, onBack }) => {
   const { t } = useI18n();
   const toast = useToast();
+  const confirm = useConfirm();
 
-  const [taxYear, setTaxYear] = useState<number>(2026);
+  const currentYear = new Date().getFullYear();
+  const taxYearOptions = useMemo(
+    () => [currentYear, currentYear - 1, currentYear - 2],
+    [currentYear]
+  );
+  const [taxYear, setTaxYear] = useState<number>(currentYear);
   const [records, setRecords] = useState<PayrollRecord[]>([]);
   const [summary, setSummary] = useState<TaxSummaryResponse | null>(null);
   const [profileDraft, setProfileDraft] = useState<TaxProfile | null>(null);
@@ -97,15 +105,18 @@ export const PayrollTaxPage: React.FC<Props> = ({ isPrivacyMode = false, onBack 
 
   // Slip scanning & password queue
   const [parsing, setParsing] = useState(false);
+  const [isDragging, setIsDragging] = useState(false);
   const [pendingDrafts, setPendingDrafts] = useState<Array<{ draft: ParsedPayrollDraft; sourceType: string }>>([]);
   const [manualDraft, setManualDraft] = useState<ParsedPayrollDraft | null>(null);
+  const [manualDraftMeta, setManualDraftMeta] = useState<{ id?: string; sourceType: string } | null>(null);
+  const [savingDraftKey, setSavingDraftKey] = useState<string | null>(null);
+  const [confirmDeleteRecord, setConfirmDeleteRecord] = useState<PayrollRecord | null>(null);
   const [pendingFileQueue, setPendingFileQueue] = useState<QueuedSlipFile[]>([]);
   const [pdfPassword, setPdfPassword] = useState('');
   const [isPasswordRequired, setIsPasswordRequired] = useState(false);
   const knownPasswordsRef = useRef<string[]>([]);
 
-  // Allowances editor toggle
-  const [showAllowancesEditor, setShowAllowancesEditor] = useState(false);
+  // Allowances editor save state
   const [savingProfile, setSavingProfile] = useState(false);
   const [copyingPrevYear, setCopyingPrevYear] = useState(false);
 
@@ -116,8 +127,16 @@ export const PayrollTaxPage: React.FC<Props> = ({ isPrivacyMode = false, onBack 
   const [extraOtherDeduction, setExtraOtherDeduction] = useState<number>(0);
   const [forecastEnabled, setForecastEnabled] = useState<boolean>(true);
   const [expectedBonus, setExpectedBonus] = useState<number>(0);
+  const [debouncedBonus, setDebouncedBonus] = useState<number>(0);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const manualEditorRef = useRef<HTMLDivElement>(null);
+  const pnd90FormRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedBonus(expectedBonus), 300);
+    return () => window.clearTimeout(timer);
+  }, [expectedBonus]);
 
   const fmtMoney = useCallback(
     (val: number) => {
@@ -136,7 +155,7 @@ export const PayrollTaxPage: React.FC<Props> = ({ isPrivacyMode = false, onBack 
           getPayrollRecords(taxYear),
           getTaxSummary(taxYear, {
             project: forecastEnabled,
-            expectedBonus,
+            expectedBonus: debouncedBonus,
           }),
         ]);
         setRecords(recRes.records || []);
@@ -146,12 +165,30 @@ export const PayrollTaxPage: React.FC<Props> = ({ isPrivacyMode = false, onBack 
             ? sumRes.profile
             : curr
         );
-    } catch (err: any) {
-      toast.error(err.message || 'Failed to load payroll & tax data');
-    } finally {
-      setLoading(false);
-    }
-  }, [taxYear, forecastEnabled, expectedBonus, toast]);
+      } catch (err: any) {
+        toast.error(err.message || 'Failed to load payroll & tax data');
+      } finally {
+        setLoading(false);
+      }
+    },
+    [taxYear, toast]
+  );
+
+  // Reload only tax summary when forecastEnabled or debouncedBonus changes (prevents ledger flicker)
+  useEffect(() => {
+    let active = true;
+    getTaxSummary(taxYear, {
+      project: forecastEnabled,
+      expectedBonus: debouncedBonus,
+    })
+      .then((sumRes) => {
+        if (active) setSummary(sumRes);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [taxYear, forecastEnabled, debouncedBonus]);
 
   useEffect(() => {
     loadAll();
@@ -239,8 +276,7 @@ export const PayrollTaxPage: React.FC<Props> = ({ isPrivacyMode = false, onBack 
     setPendingFileQueue([]);
   };
 
-  const handleFilesSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(e.target.files || []);
+  const enqueueFiles = async (files: File[]) => {
     if (files.length === 0) return;
 
     setParsing(true);
@@ -263,6 +299,10 @@ export const PayrollTaxPage: React.FC<Props> = ({ isPrivacyMode = false, onBack 
       setParsing(false);
       if (fileInputRef.current) fileInputRef.current.value = '';
     }
+  };
+
+  const handleFilesSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    await enqueueFiles(Array.from(e.target.files || []));
   };
 
   const handlePasswordUnlock = async (e: React.FormEvent) => {
@@ -296,20 +336,36 @@ export const PayrollTaxPage: React.FC<Props> = ({ isPrivacyMode = false, onBack 
   };
 
   const handleSaveDraft = async (draft: ParsedPayrollDraft, sourceType: string, idx?: number) => {
+    const key = typeof idx === 'number' ? `pending-${idx}` : 'manual';
+    setSavingDraftKey(key);
     try {
-      await upsertPayrollRecord({
-        ...draft,
-        source_type: sourceType,
-      });
+      if (typeof idx !== 'number' && manualDraftMeta?.id) {
+        await updatePayrollRecord(manualDraftMeta.id, {
+          ...draft,
+          source_type: manualDraftMeta.sourceType || sourceType,
+        });
+      } else {
+        await upsertPayrollRecord({
+          ...draft,
+          source_type: sourceType,
+        });
+      }
       toast.success(t('payrollSavedToast', { month: draft.pay_month }));
       if (typeof idx === 'number') {
         setPendingDrafts((prev) => prev.filter((_, i) => i !== idx));
       } else {
         setManualDraft(null);
+        setManualDraftMeta(null);
       }
       await loadAll();
     } catch (err: any) {
-      toast.error(err.message || 'Failed to save payroll record');
+      if (err?.status === 409) {
+        toast.error(t('payrollMonthConflictErr', { month: draft.pay_month }));
+      } else {
+        toast.error(err.message || 'Failed to save payroll record');
+      }
+    } finally {
+      setSavingDraftKey(null);
     }
   };
 
@@ -333,7 +389,6 @@ export const PayrollTaxPage: React.FC<Props> = ({ isPrivacyMode = false, onBack 
       };
       await updateTaxProfile(taxYear, payload);
       toast.success(t('payrollProfileSavedToast'));
-      setShowAllowancesEditor(false);
       await loadAll(true);
     } catch (err: any) {
       toast.error(err.message || 'Failed to save tax profile');
@@ -573,30 +628,32 @@ export const PayrollTaxPage: React.FC<Props> = ({ isPrivacyMode = false, onBack 
               onChange={(e) => setTaxYear(Number(e.target.value))}
               className="bg-transparent font-mono font-bold text-indigo-600 dark:text-indigo-400 focus:outline-none cursor-pointer"
             >
-              <option value={2026}>2026 (2569)</option>
-              <option value={2025}>2025 (2568)</option>
-              <option value={2024}>2024 (2567)</option>
+              {taxYearOptions.map((y) => (
+                <option key={y} value={y}>
+                  {y} ({y + 543})
+                </option>
+              ))}
             </select>
           </label>
 
-          {profileDraft && (
-            <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={profileDraft.annualize_projection}
-                onChange={(e) => {
-                  const next = e.target.checked;
-                  setProfileDraft({ ...profileDraft, annualize_projection: next });
-                  handleSaveProfile(next);
-                }}
-              />
-              <span>{t('payrollProjectRemainingLabel')}</span>
-            </label>
-          )}
+          <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={forecastEnabled}
+              onChange={(e) => setForecastEnabled(e.target.checked)}
+            />
+            <span>{t('payrollProjectRemainingLabel')}</span>
+          </label>
 
           <button
             type="button"
-            onClick={() => setManualDraft(emptyDraft(taxYear))}
+            onClick={() => {
+              setManualDraft(emptyDraft(taxYear));
+              setManualDraftMeta({ sourceType: 'MANUAL' });
+              window.setTimeout(() => {
+                manualEditorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+              }, 0);
+            }}
             className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold flex items-center gap-1.5 transition cursor-pointer shadow-sm"
           >
             <Plus className="w-4 h-4" />
@@ -608,8 +665,35 @@ export const PayrollTaxPage: React.FC<Props> = ({ isPrivacyMode = false, onBack 
       {/* Section 1: Scan & Monthly Ledger */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-sm space-y-4">
         <div
+          role="button"
+          tabIndex={0}
+          aria-label={t('payrollUploadTitle')}
           onClick={() => fileInputRef.current?.click()}
-          className="border-2 border-dashed border-indigo-300 hover:border-indigo-500 dark:border-indigo-800/70 rounded-2xl p-6 flex flex-col items-center justify-center text-center cursor-pointer transition bg-indigo-50/40 hover:bg-indigo-50/70 dark:bg-slate-950/40"
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              fileInputRef.current?.click();
+            }
+          }}
+          onDragOver={(e) => {
+            e.preventDefault();
+            if (!isDragging) setIsDragging(true);
+          }}
+          onDragLeave={(e) => {
+            e.preventDefault();
+            setIsDragging(false);
+          }}
+          onDrop={async (e) => {
+            e.preventDefault();
+            setIsDragging(false);
+            const dropped = Array.from(e.dataTransfer.files || []);
+            await enqueueFiles(dropped);
+          }}
+          className={`border-2 border-dashed rounded-2xl p-6 flex flex-col items-center justify-center text-center cursor-pointer transition ${
+            isDragging
+              ? 'border-indigo-500 bg-indigo-100/70 dark:bg-indigo-950/60 scale-[1.01]'
+              : 'border-indigo-300 hover:border-indigo-500 dark:border-indigo-800/70 bg-indigo-50/40 hover:bg-indigo-50/70 dark:bg-slate-950/40'
+          }`}
         >
           <input
             ref={fileInputRef}
@@ -623,7 +707,11 @@ export const PayrollTaxPage: React.FC<Props> = ({ isPrivacyMode = false, onBack 
             {parsing ? <RefreshCw className="w-5 h-5 animate-spin" /> : <Upload className="w-5 h-5" />}
           </div>
           <p className="text-sm font-bold text-slate-900 dark:text-white">
-            {parsing ? t('payrollParsingStatus') : t('payrollUploadTitle')}
+            {parsing
+              ? t('payrollParsingStatus')
+              : isDragging
+                ? t('payrollDragActiveHint')
+                : t('payrollUploadTitle')}
           </p>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 flex items-center gap-1">
             <ShieldCheck className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
@@ -656,8 +744,9 @@ export const PayrollTaxPage: React.FC<Props> = ({ isPrivacyMode = false, onBack 
               </span>
               <button
                 type="button"
+                aria-label={t('payrollCloseBoxAria')}
                 onClick={() => setPendingDrafts((prev) => prev.filter((_, i) => i !== idx))}
-                className="text-slate-400 hover:text-slate-700 cursor-pointer"
+                className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer p-1 rounded-lg"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -673,10 +762,15 @@ export const PayrollTaxPage: React.FC<Props> = ({ isPrivacyMode = false, onBack 
             <div className="flex justify-end">
               <button
                 type="button"
+                disabled={savingDraftKey === `pending-${idx}`}
                 onClick={() => handleSaveDraft(draft, sourceType, idx)}
-                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
               >
-                <Check className="w-4 h-4" />
+                {savingDraftKey === `pending-${idx}` ? (
+                  <RefreshCw className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Check className="w-4 h-4" />
+                )}
                 <span>{t('payrollReviewSaveBtn')}</span>
               </button>
             </div>
@@ -685,15 +779,24 @@ export const PayrollTaxPage: React.FC<Props> = ({ isPrivacyMode = false, onBack 
 
         {/* Manual / Edit Modal Inline */}
         {manualDraft && (
-          <div className="rounded-xl border border-indigo-300 dark:border-indigo-800 bg-indigo-50/40 dark:bg-indigo-950/20 p-4 space-y-3">
+          <div
+            ref={manualEditorRef}
+            className="rounded-xl border border-indigo-300 dark:border-indigo-800 bg-indigo-50/40 dark:bg-indigo-950/20 p-4 space-y-3"
+          >
             <div className="flex items-center justify-between">
               <span className="text-xs font-bold text-indigo-800 dark:text-indigo-300">
-                {t('payrollDraftTitle')}
+                {manualDraftMeta?.id
+                  ? t('payrollEditFormTitle', { month: manualDraft.pay_month })
+                  : t('payrollAddFormTitle')}
               </span>
               <button
                 type="button"
-                onClick={() => setManualDraft(null)}
-                className="text-slate-400 hover:text-slate-700 cursor-pointer"
+                aria-label={t('payrollCloseBoxAria')}
+                onClick={() => {
+                  setManualDraft(null);
+                  setManualDraftMeta(null);
+                }}
+                className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer p-1 rounded-lg"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -702,10 +805,17 @@ export const PayrollTaxPage: React.FC<Props> = ({ isPrivacyMode = false, onBack 
             <div className="flex justify-end">
               <button
                 type="button"
-                onClick={() => handleSaveDraft(manualDraft, 'MANUAL')}
-                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                disabled={savingDraftKey === 'manual'}
+                onClick={() =>
+                  handleSaveDraft(manualDraft, manualDraftMeta?.sourceType || 'MANUAL')
+                }
+                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
               >
-                <Check className="w-4 h-4" />
+                {savingDraftKey === 'manual' ? (
+                  <RefreshCw className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Check className="w-4 h-4" />
+                )}
                 <span>{t('payrollReviewSaveBtn')}</span>
               </button>
             </div>
@@ -728,7 +838,7 @@ export const PayrollTaxPage: React.FC<Props> = ({ isPrivacyMode = false, onBack 
               <table className="w-full text-xs">
                 <thead className="bg-slate-50 dark:bg-slate-950 text-slate-600 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800">
                   <tr>
-                    <th className="p-2.5 text-left">{t('payrollMonthCol')}</th>
+                    <th className="p-2.5 text-left sticky left-0 z-10 bg-slate-50 dark:bg-slate-950">{t('payrollMonthCol')}</th>
                     <th className="p-2.5 text-left">{t('payrollEmployerCol')}</th>
                     <th className="p-2.5 text-right">{t('payrollSalaryCol')}</th>
                     <th className="p-2.5 text-right">{t('payrollBonusCol')}</th>
@@ -746,7 +856,7 @@ export const PayrollTaxPage: React.FC<Props> = ({ isPrivacyMode = false, onBack 
                       key={r.id}
                       className="border-b border-slate-100 dark:border-slate-800/60 last:border-0 hover:bg-slate-50 dark:hover:bg-slate-800/40"
                     >
-                      <td className="p-2.5 font-mono font-bold text-slate-900 dark:text-white">{r.pay_month}</td>
+                      <td className="p-2.5 font-mono font-bold text-slate-900 dark:text-white sticky left-0 bg-white dark:bg-slate-900">{r.pay_month}</td>
                       <td className="p-2.5 text-slate-600 dark:text-slate-300">{r.employer_name || '—'}</td>
                       <td className="p-2.5 text-right font-mono text-slate-800 dark:text-slate-200">{fmtMoney(r.gross_salary)}</td>
                       <td className="p-2.5 text-right font-mono text-slate-800 dark:text-slate-200">{fmtMoney(r.bonus)}</td>
@@ -759,7 +869,18 @@ export const PayrollTaxPage: React.FC<Props> = ({ isPrivacyMode = false, onBack 
                         <div className="inline-flex items-center gap-1">
                           <button
                             type="button"
-                            onClick={() =>
+                            onClick={async () => {
+                              if (manualDraft && manualDraftMeta?.id !== r.id) {
+                                const ok = await confirm({
+                                  message: t('payrollOverwriteDraftConfirm', { month: r.pay_month }),
+                                  variant: 'primary',
+                                });
+                                if (!ok) return;
+                              }
+                              setManualDraftMeta({
+                                id: r.id,
+                                sourceType: r.source_type || 'MANUAL',
+                              });
                               setManualDraft({
                                 pay_month: r.pay_month,
                                 employer_name: r.employer_name || '',
@@ -772,18 +893,24 @@ export const PayrollTaxPage: React.FC<Props> = ({ isPrivacyMode = false, onBack 
                                 pvd_employer: r.pvd_employer,
                                 other_deductions: r.other_deductions,
                                 net_pay: r.net_pay,
-                              })
-                            }
-                            className="p-1 text-slate-400 hover:text-indigo-500 cursor-pointer"
-                            aria-label={`Edit ${r.pay_month}`}
+                              });
+                              window.setTimeout(() => {
+                                manualEditorRef.current?.scrollIntoView({
+                                  behavior: 'smooth',
+                                  block: 'center',
+                                });
+                              }, 0);
+                            }}
+                            className="p-1.5 text-slate-400 hover:text-indigo-500 cursor-pointer"
+                            aria-label={t('payrollEditRowAria', { month: r.pay_month })}
                           >
                             <Edit3 className="w-3.5 h-3.5" />
                           </button>
                           <button
                             type="button"
-                            onClick={() => handleDeleteRecord(r.id)}
-                            className="p-1 text-slate-400 hover:text-rose-500 cursor-pointer"
-                            aria-label={`Delete ${r.pay_month}`}
+                            onClick={() => setConfirmDeleteRecord(r)}
+                            className="p-1.5 text-slate-400 hover:text-rose-500 cursor-pointer"
+                            aria-label={t('payrollDeleteRowAria', { month: r.pay_month })}
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
@@ -815,11 +942,13 @@ export const PayrollTaxPage: React.FC<Props> = ({ isPrivacyMode = false, onBack 
               </div>
               <button
                 type="button"
-                onClick={() => setShowAllowancesEditor((v) => !v)}
-                className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                onClick={() =>
+                  pnd90FormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+                }
+                className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
               >
                 <SlidersHorizontal className="w-3.5 h-3.5" />
-                <span>{t('payrollAllowancesEditTitle')}</span>
+                <span>{t('payrollEditAllowancesInForm')}</span>
               </button>
             </div>
 
@@ -863,61 +992,6 @@ export const PayrollTaxPage: React.FC<Props> = ({ isPrivacyMode = false, onBack 
                     />
                   </label>
                 )}
-              </div>
-            )}
-
-            {showAllowancesEditor && profileDraft && (
-              <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 space-y-3">
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-xs">
-                  {(
-                    [
-                      ['income_40_2', t('payrollIncome402')],
-                      ['tax_withheld_40_2', t('payrollTaxWithheld402')],
-                      ['personal_allowance', t('payrollPersonalAllowance')],
-                      ['spouse_allowance', t('payrollSpouseAllowance')],
-                      ['child_allowance', t('payrollChildAllowance')],
-                      ['parent_allowance', t('payrollParentAllowance')],
-                      ['disabled_allowance', t('payrollDisabledAllowance')],
-                      ['life_insurance', t('payrollLifeInsurance')],
-                      ['health_insurance', t('payrollHealthInsurance')],
-                      ['parent_health_insurance', t('payrollParentHealthInsurance')],
-                      ['pension_insurance', t('payrollPensionInsurance')],
-                      ['home_loan_interest', t('payrollHomeLoanInterest')],
-                      ['easy_e_receipt', t('payrollEasyEReceipt')],
-                      ['domestic_travel_allowance', t('payrollDomesticTravel')],
-                      ['political_party_donation', t('payrollPoliticalParty')],
-                      ['donation_education_2x', t('payrollDonationEdu2x')],
-                      ['donation_general', t('payrollDonationGeneral')],
-                    ] as Array<[keyof TaxProfile, string]>
-                  ).map(([field, label]) => (
-                    <label key={field} className="block">
-                      <span className="text-[11px] text-slate-600 dark:text-slate-400 block mb-0.5 truncate">
-                        {label}
-                      </span>
-                      <CommaNumberInput
-                        value={Number(profileDraft[field] ?? 0)}
-                        min={0}
-                        onChange={(val) =>
-                          setProfileDraft({
-                            ...profileDraft,
-                            [field]: val,
-                          })
-                        }
-                        className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-xs text-right"
-                      />
-                    </label>
-                  ))}
-                </div>
-                <div className="flex justify-end">
-                  <button
-                    type="button"
-                    disabled={savingProfile}
-                    onClick={() => handleSaveProfile()}
-                    className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold cursor-pointer"
-                  >
-                    {t('payrollSaveProfileBtn')}
-                  </button>
-                </div>
               </div>
             )}
 
@@ -1198,16 +1272,56 @@ export const PayrollTaxPage: React.FC<Props> = ({ isPrivacyMode = false, onBack 
 
       {/* Official P.N.D.90/91 Complete Worksheet */}
       {summary && profileDraft && (
-        <Pnd90FormSection
-          summary={summary}
-          profileDraft={profileDraft}
-          onProfileChange={setProfileDraft}
-          onSaveProfile={() => handleSaveProfile()}
-          savingProfile={savingProfile}
-          onCopyPrevYear={handleCopyPrevYear}
-          copyingPrevYear={copyingPrevYear}
-          fmtMoney={fmtMoney}
-        />
+        <div ref={pnd90FormRef}>
+          <Pnd90FormSection
+            summary={summary}
+            profileDraft={profileDraft}
+            onProfileChange={setProfileDraft}
+            onSaveProfile={() => handleSaveProfile()}
+            savingProfile={savingProfile}
+            onCopyPrevYear={handleCopyPrevYear}
+            copyingPrevYear={copyingPrevYear}
+            fmtMoney={fmtMoney}
+          />
+        </div>
+      )}
+
+      {/* Confirm Delete Modal (Slice 38.2) */}
+      {confirmDeleteRecord && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 shadow-xl space-y-4">
+            <h3 className="text-base font-bold text-slate-900 dark:text-white">
+              {t('payrollDeleteConfirmTitle')}
+            </h3>
+            <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+              {t('payrollDeleteConfirmDesc', { month: confirmDeleteRecord.pay_month })}
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteRecord(null)}
+                className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                {t('btnCancel')}
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const target = confirmDeleteRecord;
+                  setConfirmDeleteRecord(null);
+                  await handleDeleteRecord(target.id);
+                }}
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold cursor-pointer"
+              >
+                {t('actionDelete')}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );
@@ -1243,7 +1357,7 @@ const DraftEditorFields: React.FC<{
       <label className="block">
         <span className="text-[11px] text-slate-500 block mb-0.5">{t('payrollMonthCol')} (YYYY-MM)</span>
         <input
-          type="text"
+          type="month"
           value={draft.pay_month}
           onChange={(e) => onChange({ ...draft, pay_month: e.target.value })}
           className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono"

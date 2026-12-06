@@ -32,6 +32,8 @@ pub struct CreateTransactionPayload {
     pub total_amount: Option<Decimal>,
     pub fee: Option<Decimal>,
     pub note: Option<String>,
+    #[serde(default)]
+    pub allow_duplicate: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -371,17 +373,25 @@ pub async fn create_transaction(
 
     let fee = payload.fee.unwrap_or(Decimal::ZERO);
 
-    let idempotency_key = Transaction::compute_idempotency_key(
+    let trans_type = TransactionType::try_from_str(&payload.trans_type)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+
+    let base_key = Transaction::compute_idempotency_key(
         &auth.user_id,
         &payload.platform,
         &payload.proj_id,
         payload.fund_abbr.as_deref(),
         &payload.trans_date,
-        &payload.trans_type,
+        trans_type.as_str(),
         &payload.units,
         &total_amount,
         payload.note.as_deref(),
     );
+    let idempotency_key = if payload.allow_duplicate.unwrap_or(false) {
+        format!("{}:dup:{}", base_key, Uuid::new_v4())
+    } else {
+        base_key
+    };
 
     let tx = Transaction {
         id: Uuid::new_v4().to_string(),
@@ -389,7 +399,7 @@ pub async fn create_transaction(
         proj_id: payload.proj_id,
         fund_abbr: payload.fund_abbr,
         platform: Platform::from_str(&payload.platform),
-        trans_type: TransactionType::from_str(&payload.trans_type),
+        trans_type,
         trans_date: payload.trans_date,
         units: payload.units,
         unit_price: payload.unit_price,
@@ -402,11 +412,24 @@ pub async fn create_transaction(
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
+    if !inserted {
+        return Err((
+            StatusCode::CONFLICT,
+            serde_json::json!({
+                "success": false,
+                "inserted": false,
+                "duplicate": true,
+                "message": "Duplicate transaction detected"
+            })
+            .to_string(),
+        ));
+    }
+
     Ok((
         StatusCode::CREATED,
         Json(serde_json::json!({
             "success": true,
-            "inserted": inserted,
+            "inserted": true,
             "transaction": tx
         })),
     ))
@@ -428,13 +451,16 @@ pub async fn create_transactions_batch(
 
         let fee = payload.fee.unwrap_or(Decimal::ZERO);
 
+        let trans_type = TransactionType::try_from_str(&payload.trans_type)
+            .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+
         let idempotency_key = Transaction::compute_idempotency_key(
             &auth.user_id,
             &payload.platform,
             &payload.proj_id,
             payload.fund_abbr.as_deref(),
             &payload.trans_date,
-            &payload.trans_type,
+            trans_type.as_str(),
             &payload.units,
             &total_amount,
             payload.note.as_deref(),
@@ -446,7 +472,7 @@ pub async fn create_transactions_batch(
             proj_id: payload.proj_id,
             fund_abbr: payload.fund_abbr,
             platform: Platform::from_str(&payload.platform),
-            trans_type: TransactionType::from_str(&payload.trans_type),
+            trans_type,
             trans_date: payload.trans_date,
             units: payload.units,
             unit_price: payload.unit_price,
@@ -485,13 +511,22 @@ pub async fn update_transaction(
 
     let fee = payload.fee.unwrap_or(Decimal::ZERO);
 
+    let trans_type = TransactionType::try_from_str(&payload.trans_type)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+
+    let resolved_proj_id = Repository::resolve_project_id(&state.pool, &payload.proj_id)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| payload.proj_id.clone());
+
     let idempotency_key = Transaction::compute_idempotency_key(
         &auth.user_id,
         &payload.platform,
-        &payload.proj_id,
+        &resolved_proj_id,
         payload.fund_abbr.as_deref(),
         &payload.trans_date,
-        &payload.trans_type,
+        trans_type.as_str(),
         &payload.units,
         &total_amount,
         payload.note.as_deref(),
@@ -500,10 +535,10 @@ pub async fn update_transaction(
     let tx = Transaction {
         id: id.clone(),
         idempotency_key: Some(idempotency_key),
-        proj_id: payload.proj_id,
+        proj_id: resolved_proj_id,
         fund_abbr: payload.fund_abbr,
         platform: Platform::from_str(&payload.platform),
-        trans_type: TransactionType::from_str(&payload.trans_type),
+        trans_type,
         trans_date: payload.trans_date,
         units: payload.units,
         unit_price: payload.unit_price,
@@ -514,7 +549,17 @@ pub async fn update_transaction(
 
     let updated = Repository::update_transaction(&state.pool, &auth.user_id, &id, &tx)
         .await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        .map_err(|e| {
+            let msg = e.to_string();
+            if msg.contains("UNIQUE constraint failed") {
+                (
+                    StatusCode::CONFLICT,
+                    "Updated transaction matches an existing duplicate transaction".to_string(),
+                )
+            } else {
+                (StatusCode::INTERNAL_SERVER_ERROR, msg)
+            }
+        })?;
 
     if updated {
         Ok(Json(serde_json::json!({
@@ -1016,6 +1061,19 @@ fn resolve_db_path() -> String {
         .to_string()
 }
 
+fn user_sync_paths(user_id: &str) -> (String, String, String) {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(user_id.as_bytes());
+    let digest = hasher.finalize();
+    let hex_prefix: String = digest.iter().take(8).map(|b| format!("{:02x}", b)).collect();
+    (
+        format!("sync_progress_{}.json", hex_prefix),
+        format!("sync_progress_{}.bin", hex_prefix),
+        format!("email_sync_{}.log", hex_prefix),
+    )
+}
+
 pub async fn test_email_connection(
     auth: AuthUser,
     State(state): State<Arc<AppState>>,
@@ -1047,15 +1105,8 @@ pub async fn test_email_connection(
         })?;
 
     let output = tokio::process::Command::new(python_executable())
-        .args([
-            "scripts/email_harvester.py",
-            "--action",
-            "test",
-            "--gmail",
-            &gmail,
-            "--app-password",
-            &app_pwd,
-        ])
+        .args(["scripts/email_harvester.py", "--action", "test", "--gmail", &gmail])
+        .env("HARVESTER_APP_PASSWORD", &app_pwd)
         .output()
         .await
         .map_err(|e| {
@@ -1262,9 +1313,9 @@ pub async fn start_email_sync(
     auth: AuthUser,
     State(state): State<Arc<AppState>>,
 ) -> Result<impl IntoResponse, (StatusCode, String)> {
-    let mut pid_guard = state.email_sync_pid.lock().await;
+    let mut pid_guard = state.email_sync_pids.lock().await;
 
-    if let Some(pid) = *pid_guard {
+    if let Some(&pid) = pid_guard.get(&auth.user_id) {
         if is_pid_alive(pid).await {
             return Ok(Json(serde_json::json!({
                 "already_running": true,
@@ -1272,7 +1323,7 @@ pub async fn start_email_sync(
                 "pid": pid
             })));
         } else {
-            *pid_guard = None;
+            pid_guard.remove(&auth.user_id);
         }
     }
 
@@ -1321,7 +1372,8 @@ pub async fn start_email_sync(
         "started_at": chrono::Utc::now().with_timezone(&chrono::FixedOffset::east_opt(7 * 3600).unwrap()).to_rfc3339(),
         "recent_logs": ["กำลังเริ่มต้นกระบวนการสแกนอีเมล..."]
     });
-    let _ = tokio::fs::write("sync_progress.json", initial_progress.to_string()).await;
+    let (progress_json_path, progress_bin_path, log_path) = user_sync_paths(&auth.user_id);
+    let _ = tokio::fs::write(&progress_json_path, initial_progress.to_string()).await;
     let initial_bin =
         crate::codec::BinaryEnvelopeCodec::encode_sync_progress(&crate::codec::SyncProgressState {
             is_running: true,
@@ -1332,7 +1384,7 @@ pub async fn start_email_sync(
             updated_at_unix_sec: chrono::Utc::now().timestamp(),
             ..Default::default()
         });
-    let _ = tokio::fs::write("sync_progress.bin", &initial_bin).await;
+    let _ = tokio::fs::write(&progress_bin_path, &initial_bin).await;
 
     let db_path = resolve_db_path();
     let mut child = tokio::process::Command::new(python_executable())
@@ -1344,27 +1396,23 @@ pub async fn start_email_sync(
             &auth.user_id,
             "--gmail",
             &gmail,
-            "--app-password",
-            &app_pwd,
-            "--dob-day",
-            &dob_day,
-            "--dob-month",
-            &dob_month,
-            "--dob-year-ce",
-            &dob_year_ce,
-            "--dob-year-be",
-            &dob_year_be,
-            "--national-id-last5",
-            &national_id_last5,
             "--db-path",
             &db_path,
-            "--gemini-api-key",
-            &state.gemini_api_key,
             "--max-emails",
             "0",
             "--concurrency",
             "5",
         ])
+        .env("HARVESTER_APP_PASSWORD", &app_pwd)
+        .env("HARVESTER_GEMINI_API_KEY", &state.gemini_api_key)
+        .env("HARVESTER_DOB_DAY", &dob_day)
+        .env("HARVESTER_DOB_MONTH", &dob_month)
+        .env("HARVESTER_DOB_YEAR_CE", &dob_year_ce)
+        .env("HARVESTER_DOB_YEAR_BE", &dob_year_be)
+        .env("HARVESTER_NATIONAL_ID_LAST5", &national_id_last5)
+        .env("HARVESTER_PROGRESS_FILE", &progress_json_path)
+        .env("HARVESTER_PROGRESS_BIN_FILE", &progress_bin_path)
+        .env("HARVESTER_LOG_FILE", &log_path)
         .spawn()
         .map_err(|e| {
             (
@@ -1374,20 +1422,22 @@ pub async fn start_email_sync(
         })?;
 
     let pid = child.id().unwrap_or(0);
-    *pid_guard = Some(pid);
+    pid_guard.insert(auth.user_id.clone(), pid);
     drop(pid_guard);
 
     let state_clone = Arc::clone(&state);
+    let uid_clone = auth.user_id.clone();
     tokio::spawn(async move {
         let exit_res = child.wait().await;
         tracing::info!(
-            "[email_sync] Child process (PID {}) exited: {:?}",
+            "[email_sync] Child process (PID {}, user {}) exited: {:?}",
             pid,
+            uid_clone,
             exit_res
         );
-        let mut guard = state_clone.email_sync_pid.lock().await;
-        if *guard == Some(pid) {
-            *guard = None;
+        let mut guard = state_clone.email_sync_pids.lock().await;
+        if guard.get(&uid_clone).copied() == Some(pid) {
+            guard.remove(&uid_clone);
         }
     });
 
@@ -1401,33 +1451,35 @@ pub async fn start_email_sync(
 /// GET /api/email/sync/status
 /// ตรวจสอบสถานะ ความคืบหน้า และ log ล่าสุดของการสแกนอีเมล
 pub async fn get_email_sync_status(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<Arc<AppState>>,
 ) -> Result<impl IntoResponse, (StatusCode, String)> {
-    let mut pid_guard = state.email_sync_pid.lock().await;
+    let mut pid_guard = state.email_sync_pids.lock().await;
     let mut is_running = false;
-    if let Some(pid) = *pid_guard {
+    if let Some(&pid) = pid_guard.get(&auth.user_id) {
         if is_pid_alive(pid).await {
             is_running = true;
         } else {
-            *pid_guard = None;
+            pid_guard.remove(&auth.user_id);
         }
     }
 
+    let (progress_json_path, progress_bin_path, log_path) = user_sync_paths(&auth.user_id);
     let json_fallback_val =
-        if let Ok(content) = tokio::fs::read_to_string("sync_progress.json").await {
+        if let Ok(content) = tokio::fs::read_to_string(&progress_json_path).await {
             serde_json::from_str::<serde_json::Value>(&content).ok()
         } else {
             None
         };
 
-    // Dual-Mode Reading: Prioritize fast Binary Envelope (sync_progress.bin), fallback to sync_progress.json
-    let mut progress_val = if let Ok(bin_bytes) = tokio::fs::read("sync_progress.bin").await {
+    // Dual-Mode Reading: Prioritize fast Binary Envelope, fallback to JSON
+    let mut progress_val = if let Ok(bin_bytes) = tokio::fs::read(&progress_bin_path).await {
         match decode_sync_progress_with_json_fallback(&bin_bytes, json_fallback_val.as_ref()) {
             Ok(val) => val,
             Err(e) => {
                 tracing::warn!(
-                    "[BinaryEnvelope] Failed to decode sync_progress.bin ({e}), trying JSON"
+                    "[BinaryEnvelope] Failed to decode {} ({e}), trying JSON",
+                    progress_bin_path
                 );
                 json_fallback_val.unwrap_or_else(|| serde_json::json!({}))
             }
@@ -1444,7 +1496,7 @@ pub async fn get_email_sync_status(
     };
 
     let tail_lines: Vec<String> =
-        if let Ok(log_content) = tokio::fs::read_to_string("email_sync.log").await {
+        if let Ok(log_content) = tokio::fs::read_to_string(&log_path).await {
             let lines: Vec<&str> = log_content.lines().collect();
             lines
                 .into_iter()
@@ -1465,12 +1517,12 @@ pub async fn get_email_sync_status(
 /// POST /api/email/sync/cancel
 /// สั่งยกเลิก (Force Kill) กระบวนการสแกนอีเมลที่กำลังทำงานอยู่
 pub async fn cancel_email_sync(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<Arc<AppState>>,
 ) -> Result<impl IntoResponse, (StatusCode, String)> {
-    let mut pid_guard = state.email_sync_pid.lock().await;
+    let mut pid_guard = state.email_sync_pids.lock().await;
 
-    if let Some(pid) = *pid_guard {
+    if let Some(pid) = pid_guard.remove(&auth.user_id) {
         tracing::warn!("[!] Cancelling email sync process with PID {}", pid);
         #[cfg(windows)]
         {
@@ -1486,14 +1538,14 @@ pub async fn cancel_email_sync(
                 .output()
                 .await;
         }
-        *pid_guard = None;
     }
 
+    let (progress_json_path, progress_bin_path, _) = user_sync_paths(&auth.user_id);
     let cancelled_status_text = "การสแกนถูกยกเลิกโดยผู้ใช้งาน";
     let cancelled_log_line = "🛑 การสแกนอีเมลถูกยกเลิกโดยผู้ใช้";
 
     let mut progress_val =
-        if let Ok(content) = tokio::fs::read_to_string("sync_progress.json").await {
+        if let Ok(content) = tokio::fs::read_to_string(&progress_json_path).await {
             serde_json::from_str::<serde_json::Value>(&content).unwrap_or(serde_json::json!({}))
         } else {
             serde_json::json!({})
@@ -1517,9 +1569,9 @@ pub async fn cancel_email_sync(
             );
         }
     }
-    let _ = tokio::fs::write("sync_progress.json", progress_val.to_string()).await;
+    let _ = tokio::fs::write(&progress_json_path, progress_val.to_string()).await;
 
-    let mut bin_state = if let Ok(bin_bytes) = tokio::fs::read("sync_progress.bin").await {
+    let mut bin_state = if let Ok(bin_bytes) = tokio::fs::read(&progress_bin_path).await {
         crate::codec::BinaryEnvelopeCodec::decode_sync_progress(&bin_bytes).unwrap_or_default()
     } else {
         crate::codec::SyncProgressState {
@@ -1559,7 +1611,7 @@ pub async fn cancel_email_sync(
         bin_state.recent_logs = bin_state.recent_logs.split_off(start);
     }
     let bin_bytes = crate::codec::BinaryEnvelopeCodec::encode_sync_progress(&bin_state);
-    let _ = tokio::fs::write("sync_progress.bin", &bin_bytes).await;
+    let _ = tokio::fs::write(&progress_bin_path, &bin_bytes).await;
 
     Ok(Json(serde_json::json!({
         "cancelled": true,
@@ -1615,12 +1667,13 @@ pub struct CacheListQuery {
 /// GET /api/email/sync/cache/list
 /// ดึงรายการอีเมลในแคช
 pub async fn list_cached_emails(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<Arc<AppState>>,
     Query(query): Query<CacheListQuery>,
 ) -> Result<impl IntoResponse, (StatusCode, String)> {
     let list = Repository::list_cached_emails(
         &state.pool,
+        &auth.user_id,
         query.broker.as_deref(),
         query.limit.unwrap_or(100),
     )
@@ -1633,11 +1686,11 @@ pub async fn list_cached_emails(
 /// DELETE /api/email/sync/cache/:message_id
 /// ลบอีเมลฉบับเดียวออกจากแคช
 pub async fn delete_cached_email(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<Arc<AppState>>,
     Path(message_id): Path<String>,
 ) -> Result<impl IntoResponse, (StatusCode, String)> {
-    let deleted = Repository::delete_cached_email(&state.pool, &message_id)
+    let deleted = Repository::delete_cached_email(&state.pool, &auth.user_id, &message_id)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
@@ -1710,6 +1763,7 @@ pub async fn sync_email_statements(
     let national_id_last5 = settings.national_id_last5.unwrap_or_default();
 
     let db_path = resolve_db_path();
+    let (progress_json_path, progress_bin_path, log_path) = user_sync_paths(&auth.user_id);
     let output = tokio::process::Command::new(python_executable())
         .args([
             "scripts/email_harvester.py",
@@ -1719,27 +1773,23 @@ pub async fn sync_email_statements(
             &auth.user_id,
             "--gmail",
             &gmail,
-            "--app-password",
-            &app_pwd,
-            "--dob-day",
-            &dob_day,
-            "--dob-month",
-            &dob_month,
-            "--dob-year-ce",
-            &dob_year_ce,
-            "--dob-year-be",
-            &dob_year_be,
-            "--national-id-last5",
-            &national_id_last5,
             "--db-path",
             &db_path,
-            "--gemini-api-key",
-            &state.gemini_api_key,
             "--max-emails",
             "0", // 0 = Full sweep from oldest to newest with Checkpoint & Resume cache!
             "--concurrency",
             "5",
         ])
+        .env("HARVESTER_APP_PASSWORD", &app_pwd)
+        .env("HARVESTER_GEMINI_API_KEY", &state.gemini_api_key)
+        .env("HARVESTER_DOB_DAY", &dob_day)
+        .env("HARVESTER_DOB_MONTH", &dob_month)
+        .env("HARVESTER_DOB_YEAR_CE", &dob_year_ce)
+        .env("HARVESTER_DOB_YEAR_BE", &dob_year_be)
+        .env("HARVESTER_NATIONAL_ID_LAST5", &national_id_last5)
+        .env("HARVESTER_PROGRESS_FILE", &progress_json_path)
+        .env("HARVESTER_PROGRESS_BIN_FILE", &progress_bin_path)
+        .env("HARVESTER_LOG_FILE", &log_path)
         .output()
         .await
         .map_err(|e| {

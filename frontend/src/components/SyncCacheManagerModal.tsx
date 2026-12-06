@@ -21,6 +21,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { useI18n } from '../lib/i18n';
+import { useToast } from '../lib/toast';
 
 interface Props {
   isOpen: boolean;
@@ -53,6 +54,7 @@ const BANK_BADGES: Record<string, { label: string; badge: string; bg: string }> 
 
 export const SyncCacheManagerModal: React.FC<Props> = ({ isOpen, onClose, onResyncStarted }) => {
   const { t } = useI18n();
+  const toast = useToast();
   const [activeTab, setActiveTab] = useState<'reset' | 'list'>('reset');
   const [stats, setStats] = useState<SyncCacheStats | null>(null);
   const [loadingStats, setLoadingStats] = useState(false);
@@ -140,7 +142,7 @@ export const SyncCacheManagerModal: React.FC<Props> = ({ isOpen, onClose, onResy
       }
     } catch (err: any) {
       console.error('Reset error:', err);
-      alert(err.message || t('cacheResetError'));
+      toast.error(err.message || t('cacheResetError'));
     } finally {
       setIsResetting(false);
     }
@@ -153,7 +155,7 @@ export const SyncCacheManagerModal: React.FC<Props> = ({ isOpen, onClose, onResy
       setCachedEmails((prev) => prev.filter((item) => item.message_id !== messageId));
       fetchStats();
     } catch (err: any) {
-      alert(err.message || t('cacheDeleteEmailError'));
+      toast.error(err.message || t('cacheDeleteEmailError'));
     } finally {
       setDeletingId(null);
     }

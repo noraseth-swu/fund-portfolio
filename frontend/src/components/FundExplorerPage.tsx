@@ -146,8 +146,8 @@ export const FundExplorerPage: React.FC<Props> = ({ onBack, onBuyFund }) => {
         held_only: heldOnly || undefined,
         sort_by: sortBy,
         sort_dir: sortDir,
-        page: pageSize === 0 ? 1 : page,
-        page_size: pageSize === 0 ? 20000 : pageSize,
+        page,
+        page_size: pageSize,
       });
       setItems(res.items || []);
       setTotal(res.total || 0);
@@ -888,13 +888,13 @@ export const FundExplorerPage: React.FC<Props> = ({ onBack, onBuyFund }) => {
 
         {/* Pagination */}
         {total > 0 && (() => {
-          const effectiveTotalPages = pageSize === 0 ? 1 : Math.max(1, Math.ceil(total / pageSize));
+          const effectiveTotalPages = Math.max(1, Math.ceil(total / pageSize));
           return (
             <div className="px-4 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600 dark:text-slate-400">
               <div className="flex flex-wrap items-center gap-3">
                 <span>
                   {t('marketPageInfo', {
-                    page: pageSize === 0 ? 1 : page,
+                    page,
                     totalPages: effectiveTotalPages,
                     total: total.toLocaleString(),
                   })}
@@ -914,14 +914,13 @@ export const FundExplorerPage: React.FC<Props> = ({ onBack, onBuyFund }) => {
                     <option value={50}>50</option>
                     <option value={100}>100</option>
                     <option value={200}>200</option>
-                    <option value={0}>{t('rowsPerPageAll')}</option>
                   </select>
                 </label>
               </div>
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  disabled={page <= 1 || pageSize === 0}
+                  disabled={page <= 1}
                   onClick={() => setPage((p) => Math.max(1, p - 1))}
                   className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 font-semibold inline-flex items-center gap-1 disabled:opacity-40 cursor-pointer"
                 >
@@ -930,7 +929,7 @@ export const FundExplorerPage: React.FC<Props> = ({ onBack, onBuyFund }) => {
                 </button>
                 <button
                   type="button"
-                  disabled={page >= effectiveTotalPages || pageSize === 0}
+                  disabled={page >= effectiveTotalPages}
                   onClick={() => setPage((p) => Math.min(effectiveTotalPages, p + 1))}
                   className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 font-semibold inline-flex items-center gap-1 disabled:opacity-40 cursor-pointer"
                 >

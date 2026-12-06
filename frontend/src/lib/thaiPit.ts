@@ -63,6 +63,7 @@ export function computeLiveThaiPit(
     ssf_max: profile.tax_year <= 2024 ? 200_000 : 0,
     thai_esg_max: 300_000,
     thai_esgx_enabled: profile.tax_year === 2025,
+    thai_esgx_max: profile.tax_year === 2025 ? 300_000 : 0,
     easy_e_receipt_enabled: profile.tax_year <= 2025,
     easy_e_receipt_max: profile.tax_year <= 2025 ? 50_000 : 0,
     domestic_travel_enabled: profile.tax_year === 2025,
@@ -77,7 +78,8 @@ export function computeLiveThaiPit(
   const income402 = Math.max(0, profile.income_40_2);
   const totalAssessableBase = round2(income401Gross + income402);
 
-  const pvdTotal = Math.min(Math.max(0, totals.pvd_employee), 500_000);
+  const pvd15PctCap = round2(income401Gross * 0.15);
+  const pvdTotal = Math.min(Math.max(0, totals.pvd_employee), 500_000, pvd15PctCap);
   const pvdUnder10k = Math.min(pvdTotal, 10_000);
   const pvdOver10k = Math.min(Math.max(0, pvdTotal - 10_000), income401Gross);
 
@@ -134,10 +136,12 @@ export function computeLiveThaiPit(
   );
 
   const thaiEsgMaxQuota = round2(Math.min(thirtyPctIncome, effectiveRules.thai_esg_max));
-  const thaiEsgxInput = effectiveRules.thai_esgx_enabled ? Math.max(0, profile.thai_esgx) : 0;
-  const thaiEsgUsed = round2(
-    Math.min(Math.max(0, portfolio.thai_esg_amount) + thaiEsgxInput, thaiEsgMaxQuota)
-  );
+  const thaiEsgUsed = round2(Math.min(Math.max(0, portfolio.thai_esg_amount), thaiEsgMaxQuota));
+
+  const thaiEsgxMax = effectiveRules.thai_esgx_max ?? (effectiveRules.thai_esgx_enabled ? 300_000 : 0);
+  const thaiEsgxUsed = effectiveRules.thai_esgx_enabled
+    ? round2(Math.min(Math.max(0, profile.thai_esgx), Math.min(thirtyPctIncome, thaiEsgxMax)))
+    : 0;
 
   const pregnancy = Math.min(Math.max(0, profile.pregnancy_childbirth), 60_000);
   const socialEnt = Math.min(Math.max(0, profile.social_enterprise), 100_000);
@@ -167,6 +171,7 @@ export function computeLiveThaiPit(
       artBuy +
       domesticTravel +
       pensionUsed +
+      thaiEsgxUsed +
       Math.max(0, profile.other_deduction)
   );
 

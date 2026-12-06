@@ -214,6 +214,27 @@ body {
 
 @media (max-width: 640px) {
   button, select, input[type="button"], input[type="submit"] {
-    min-height: 42px;
+    min-height: 44px;
+  }
+}
+
+/* Global Keyboard Focus Indicator (Slice 40.4) */
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+[role="button"]:focus-visible {
+  outline: 2px solid #6366f1 !important;
+  outline-offset: 2px !important;
+}
+
+/* Respect prefers-reduced-motion (Slice 40.8) */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }

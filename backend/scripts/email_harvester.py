@@ -45,7 +45,9 @@ console_handler.setFormatter(formatter)
 logger.addHandler(console_handler)
 
 try:
-    log_file_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "email_sync.log")
+    log_file_path = os.environ.get("HARVESTER_LOG_FILE") or os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "email_sync.log"
+    )
     file_handler = logging.FileHandler(log_file_path, mode="a", encoding="utf-8")
     file_handler.setFormatter(formatter)
     logger.addHandler(file_handler)
@@ -1219,8 +1221,9 @@ def match_fund_in_db(conn, fund_code):
     
     return clean_code, clean_code
 
-PROGRESS_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "sync_progress.json")
-PROGRESS_BIN_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "sync_progress.bin")
+_base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+PROGRESS_FILE = os.environ.get("HARVESTER_PROGRESS_FILE") or os.path.join(_base_dir, "sync_progress.json")
+PROGRESS_BIN_FILE = os.environ.get("HARVESTER_PROGRESS_BIN_FILE") or os.path.join(_base_dir, "sync_progress.bin")
 
 def encode_binary_sync_progress(state):
     """Encodes state into flat Binary Envelope (Magic: 0x00, Proto: 0x01, Ver: 1)"""
@@ -1468,6 +1471,7 @@ def sync_gmail(user_id, gmail_account, app_password, dob_day, dob_month, dob_yea
         c.execute("""
             CREATE TABLE IF NOT EXISTS processed_emails (
                 message_id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL DEFAULT 'default_user',
                 broker TEXT,
                 subject TEXT,
                 email_date TEXT,
@@ -1478,11 +1482,20 @@ def sync_gmail(user_id, gmail_account, app_password, dob_day, dob_month, dob_yea
         c.execute("""
             CREATE TABLE IF NOT EXISTS processed_attachments (
                 file_hash TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL DEFAULT 'default_user',
                 filename TEXT,
                 tx_count INTEGER DEFAULT 0,
                 created_at DATETIME DEFAULT CURRENT_TIMESTAMP
             );
         """)
+        for _alter in (
+            "ALTER TABLE processed_emails ADD COLUMN user_id TEXT NOT NULL DEFAULT 'default_user'",
+            "ALTER TABLE processed_attachments ADD COLUMN user_id TEXT NOT NULL DEFAULT 'default_user'",
+        ):
+            try:
+                c.execute(_alter)
+            except Exception:
+                pass
         c.execute("""
             CREATE TABLE IF NOT EXISTS pvd_positions (
                 id TEXT PRIMARY KEY,
@@ -1603,8 +1616,8 @@ def sync_gmail(user_id, gmail_account, app_password, dob_day, dob_month, dob_yea
             logger.info("[%s] [✓] Decrypted '%s' using password '%s'", b_tag, fn, used_pwd or '<none>')
 
             if res.get("empty_pdf"):
-                c.execute("INSERT OR IGNORE INTO processed_attachments (file_hash, filename, tx_count) VALUES (?, ?, 0)",
-                          (pdf_h, fn))
+                c.execute("INSERT OR IGNORE INTO processed_attachments (file_hash, user_id, filename, tx_count) VALUES (?, ?, ?, 0)",
+                          (pdf_h, user_id, fn))
                 conn.commit()
                 return
 
@@ -1655,8 +1668,8 @@ def sync_gmail(user_id, gmail_account, app_password, dob_day, dob_month, dob_yea
                     except Exception as ste:
                         logger.error("[STOCK] Error inserting stock tx from %s: %s", fn, ste)
 
-                c.execute("INSERT OR IGNORE INTO processed_attachments (file_hash, filename, tx_count) VALUES (?, ?, ?)",
-                          (pdf_h, fn, pdf_tx_count))
+                c.execute("INSERT OR IGNORE INTO processed_attachments (file_hash, user_id, filename, tx_count) VALUES (?, ?, ?, ?)",
+                          (pdf_h, user_id, fn, pdf_tx_count))
                 conn.commit()
                 email_tx_counts[msg_id_hdr] = email_tx_counts.get(msg_id_hdr, 0) + pdf_tx_count
                 return
@@ -1704,8 +1717,8 @@ def sync_gmail(user_id, gmail_account, app_password, dob_day, dob_month, dob_yea
                 except Exception as te:
                     logger.error("[%s] Error inserting pending tx from %s: %s (tx: %s)", b_tag, fn, te, tx)
 
-            c.execute("INSERT OR IGNORE INTO processed_attachments (file_hash, filename, tx_count) VALUES (?, ?, ?)",
-                      (pdf_h, fn, pdf_tx_count))
+            c.execute("INSERT OR IGNORE INTO processed_attachments (file_hash, user_id, filename, tx_count) VALUES (?, ?, ?, ?)",
+                      (pdf_h, user_id, fn, pdf_tx_count))
             conn.commit()
             email_tx_counts[msg_id_hdr] = email_tx_counts.get(msg_id_hdr, 0) + pdf_tx_count
 
@@ -1902,7 +1915,7 @@ def sync_gmail(user_id, gmail_account, app_password, dob_day, dob_month, dob_yea
 
                 # 1. Check if already processed in checkpoint table (instant skip!)
                 if message_id_header:
-                    c.execute("SELECT tx_count FROM processed_emails WHERE message_id = ?", (message_id_header,))
+                    c.execute("SELECT tx_count FROM processed_emails WHERE message_id = ? AND user_id = ?", (message_id_header, user_id))
                     if c.fetchone():
                         logger.debug("[%s] [%d/%d] Skipping already-processed email: '%s' (0 Tokens)", broker_tag, idx, len(target_ids), subject[:40])
                         if idx % 10 == 0 or idx == len(target_ids):
@@ -1928,8 +1941,8 @@ def sync_gmail(user_id, gmail_account, app_password, dob_day, dob_month, dob_yea
                 if any(k in subj_lower for k in skip_subject_keywords):
                     logger.debug("[%s] Skipping non-transaction email (holding statement/admin): '%s'", broker_tag, subject[:60])
                     if message_id_header:
-                        c.execute("INSERT OR IGNORE INTO processed_emails (message_id, broker, subject, email_date, tx_count) VALUES (?, ?, ?, ?, 0)",
-                                  (message_id_header, broker_tag, subject, email_date_header))
+                        c.execute("INSERT OR IGNORE INTO processed_emails (message_id, user_id, broker, subject, email_date, tx_count) VALUES (?, ?, ?, ?, ?, 0)",
+                                  (message_id_header, user_id, broker_tag, subject, email_date_header))
                         conn.commit()
                     continue
 
@@ -2057,7 +2070,7 @@ def sync_gmail(user_id, gmail_account, app_password, dob_day, dob_month, dob_yea
                             continue
 
                         pdf_hash = hashlib.sha256(pdf_data).hexdigest()
-                        c.execute("SELECT tx_count FROM processed_attachments WHERE file_hash = ?", (pdf_hash,))
+                        c.execute("SELECT tx_count FROM processed_attachments WHERE file_hash = ? AND user_id = ?", (pdf_hash, user_id))
                         if c.fetchone():
                             logger.debug("[%s] Skipping already-processed PDF '%s' (hash: %s, 0 Tokens)", broker_tag, filename, pdf_hash[:8])
                             continue
@@ -2090,8 +2103,8 @@ def sync_gmail(user_id, gmail_account, app_password, dob_day, dob_month, dob_yea
 
                 # Record email message_id into checkpoint cache if no attachments were queued (e.g. KBank HTML table)
                 if message_id_header and email_queued_attachments == 0 and not email_had_error:
-                    c.execute("INSERT OR IGNORE INTO processed_emails (message_id, broker, subject, email_date, tx_count) VALUES (?, ?, ?, ?, ?)",
-                              (message_id_header, broker_tag, subject, email_date_header, email_tx_count))
+                    c.execute("INSERT OR IGNORE INTO processed_emails (message_id, user_id, broker, subject, email_date, tx_count) VALUES (?, ?, ?, ?, ?, ?)",
+                              (message_id_header, user_id, broker_tag, subject, email_date_header, email_tx_count))
                     conn.commit()
 
             # Drain all remaining worker futures for this broker
@@ -2101,8 +2114,8 @@ def sync_gmail(user_id, gmail_account, app_password, dob_day, dob_month, dob_yea
             for m_id, att_count in list(email_attachment_expect.items()):
                 if email_attachment_done.get(m_id, 0) >= att_count and not email_errors.get(m_id):
                     meta = email_metadata.get(m_id, {})
-                    c.execute("INSERT OR IGNORE INTO processed_emails (message_id, broker, subject, email_date, tx_count) VALUES (?, ?, ?, ?, ?)",
-                              (m_id, meta.get("broker", broker_tag), meta.get("subject", ""), meta.get("email_date", ""), email_tx_counts.get(m_id, 0)))
+                    c.execute("INSERT OR IGNORE INTO processed_emails (message_id, user_id, broker, subject, email_date, tx_count) VALUES (?, ?, ?, ?, ?, ?)",
+                              (m_id, user_id, meta.get("broker", broker_tag), meta.get("subject", ""), meta.get("email_date", ""), email_tx_counts.get(m_id, 0)))
                     conn.commit()
 
         # Update last_sync_at in user_settings
@@ -2189,18 +2202,20 @@ def main():
     parser.add_argument("--action", required=True, choices=["test", "sync"])
     parser.add_argument("--user-id", default="default_user")
     parser.add_argument("--gmail", required=True)
-    parser.add_argument("--app-password", required=True)
-    parser.add_argument("--dob-day", default="01")
-    parser.add_argument("--dob-month", default="01")
-    parser.add_argument("--dob-year-ce", default="1980")
-    parser.add_argument("--dob-year-be", default="2523")
-    parser.add_argument("--national-id-last5", default="")
+    parser.add_argument("--app-password", default=os.environ.get("HARVESTER_APP_PASSWORD", ""))
+    parser.add_argument("--dob-day", default=os.environ.get("HARVESTER_DOB_DAY", "01"))
+    parser.add_argument("--dob-month", default=os.environ.get("HARVESTER_DOB_MONTH", "01"))
+    parser.add_argument("--dob-year-ce", default=os.environ.get("HARVESTER_DOB_YEAR_CE", "1980"))
+    parser.add_argument("--dob-year-be", default=os.environ.get("HARVESTER_DOB_YEAR_BE", "2523"))
+    parser.add_argument("--national-id-last5", default=os.environ.get("HARVESTER_NATIONAL_ID_LAST5", ""))
     parser.add_argument("--db-path", default="portfolio.db")
-    parser.add_argument("--gemini-api-key", default="")
+    parser.add_argument("--gemini-api-key", default=os.environ.get("HARVESTER_GEMINI_API_KEY", ""))
     parser.add_argument("--max-emails", type=int, default=0)
     parser.add_argument("--concurrency", type=int, default=5, help="Number of concurrent worker threads")
     
     args = parser.parse_args()
+    if not args.app_password:
+        parser.error("--app-password or HARVESTER_APP_PASSWORD is required")
     
     if args.action == "test":
         res = test_imap_connection(args.gmail, args.app_password)

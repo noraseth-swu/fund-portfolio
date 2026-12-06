@@ -94,8 +94,40 @@ export const App: React.FC = () => {
   const [syncing, setSyncing] = useState(false);
   const [selectedPlatform, setSelectedPlatform] = useState<string>('ALL');
 
-  // Navigation View
-  const [activeView, setActiveView] = useState<'DASHBOARD' | 'HISTORY' | 'EXPLORER' | 'PAYROLL'>('DASHBOARD');
+  // Navigation View synced with URL hash (#/, #/history, #/explorer, #/payroll)
+  type AppView = 'DASHBOARD' | 'HISTORY' | 'EXPLORER' | 'PAYROLL';
+  const parseViewFromHash = (): AppView => {
+    const hash = window.location.hash.toLowerCase();
+    if (hash.startsWith('#/history')) return 'HISTORY';
+    if (hash.startsWith('#/explorer')) return 'EXPLORER';
+    if (hash.startsWith('#/payroll')) return 'PAYROLL';
+    return 'DASHBOARD';
+  };
+  const viewToHash = (v: AppView): string => {
+    switch (v) {
+      case 'HISTORY':
+        return '#/history';
+      case 'EXPLORER':
+        return '#/explorer';
+      case 'PAYROLL':
+        return '#/payroll';
+      default:
+        return '#/';
+    }
+  };
+  const [activeView, setActiveViewState] = useState<AppView>(parseViewFromHash);
+  const setActiveView = (nextView: AppView) => {
+    setActiveViewState(nextView);
+    const targetHash = viewToHash(nextView);
+    if (window.location.hash !== targetHash) {
+      window.location.hash = targetHash;
+    }
+  };
+  useEffect(() => {
+    const onHashChange = () => setActiveViewState(parseViewFromHash());
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
   const [historyFundFilter, setHistoryFundFilter] = useState<string | null>(null);
   const [prefillFund, setPrefillFund] = useState<{ proj_id: string; fund_abbr: string; unit_price?: string } | null>(null);
 
@@ -307,53 +339,72 @@ export const App: React.FC = () => {
             </div>
 
             {/* Main Navigation Segmented Switcher */}
-            <nav className="flex items-center bg-slate-100 dark:bg-slate-950 p-1 rounded-xl border border-slate-200/80 dark:border-slate-800 text-xs shrink-0">
+            <nav
+              aria-label={t('navDashboard')}
+              className="flex items-center bg-slate-100 dark:bg-slate-950 p-1 rounded-xl border border-slate-200/80 dark:border-slate-800 text-xs shrink-0"
+            >
               <button
+                type="button"
+                aria-current={activeView === 'DASHBOARD' ? 'page' : undefined}
+                aria-label={t('navDashboard')}
+                title={t('navDashboard')}
                 onClick={() => {
                   setActiveView('DASHBOARD');
                   setHistoryFundFilter(null);
                 }}
-                className={`px-3 py-1.5 rounded-lg font-medium transition cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
+                className={`px-2.5 sm:px-3 py-1.5 rounded-lg font-medium transition cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
                   activeView === 'DASHBOARD'
                     ? 'bg-white dark:bg-slate-800 text-indigo-600 dark:text-white shadow-xs font-semibold'
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
-                <LayoutDashboard className="w-3.5 h-3.5" />
-                <span>{t('navDashboard')}</span>
+                <LayoutDashboard className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
+                <span className="hidden sm:inline">{t('navDashboard')}</span>
               </button>
               <button
+                type="button"
+                aria-current={activeView === 'HISTORY' ? 'page' : undefined}
+                aria-label={t('navHistory')}
+                title={t('navHistory')}
                 onClick={() => setActiveView('HISTORY')}
-                className={`px-3 py-1.5 rounded-lg font-medium transition cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
+                className={`px-2.5 sm:px-3 py-1.5 rounded-lg font-medium transition cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
                   activeView === 'HISTORY'
                     ? 'bg-white dark:bg-slate-800 text-indigo-600 dark:text-white shadow-xs font-semibold'
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
-                <Calendar className="w-3.5 h-3.5" />
-                <span>{t('navHistory')}</span>
+                <Calendar className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
+                <span className="hidden sm:inline">{t('navHistory')}</span>
               </button>
               <button
+                type="button"
+                aria-current={activeView === 'EXPLORER' ? 'page' : undefined}
+                aria-label={t('navFundExplorer')}
+                title={t('navFundExplorer')}
                 onClick={() => setActiveView('EXPLORER')}
-                className={`px-3 py-1.5 rounded-lg font-medium transition cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
+                className={`px-2.5 sm:px-3 py-1.5 rounded-lg font-medium transition cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
                   activeView === 'EXPLORER'
                     ? 'bg-white dark:bg-slate-800 text-indigo-600 dark:text-white shadow-xs font-semibold'
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
-                <Compass className="w-3.5 h-3.5" />
-                <span>{t('navFundExplorer')}</span>
+                <Compass className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
+                <span className="hidden sm:inline">{t('navFundExplorer')}</span>
               </button>
               <button
+                type="button"
+                aria-current={activeView === 'PAYROLL' ? 'page' : undefined}
+                aria-label={t('navPayrollTax')}
+                title={t('navPayrollTax')}
                 onClick={() => setActiveView('PAYROLL')}
-                className={`px-3 py-1.5 rounded-lg font-medium transition cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
+                className={`px-2.5 sm:px-3 py-1.5 rounded-lg font-medium transition cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
                   activeView === 'PAYROLL'
                     ? 'bg-white dark:bg-slate-800 text-indigo-600 dark:text-white shadow-xs font-semibold'
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
-                <Receipt className="w-3.5 h-3.5" />
-                <span>{t('navPayrollTax')}</span>
+                <Receipt className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
+                <span className="hidden sm:inline">{t('navPayrollTax')}</span>
               </button>
             </nav>
           </div>
@@ -424,10 +475,12 @@ export const App: React.FC = () => {
             {/* Staged Import / Review Pending Button */}
             {pendingCount > 0 && (
               <button
+                type="button"
                 onClick={() => setIsReviewModalOpen(true)}
-                className="px-3 py-1.5 rounded-xl bg-amber-500/15 dark:bg-amber-950/60 border border-amber-400 dark:border-amber-600 text-amber-700 dark:text-amber-300 text-xs font-bold transition flex items-center gap-1.5 shadow-xs cursor-pointer hover:bg-amber-500/25 animate-pulse"
+                className="px-3 py-1.5 rounded-xl bg-amber-500/15 dark:bg-amber-950/60 border border-amber-400 dark:border-amber-600 text-amber-700 dark:text-amber-300 text-xs font-bold transition flex items-center gap-1.5 shadow-xs cursor-pointer hover:bg-amber-500/25"
                 title={t('reviewPendingTitle')}
               >
+                <span className="w-2 h-2 rounded-full bg-amber-500 motion-safe:animate-ping shrink-0" />
                 <CheckSquare className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
                 <span>{t('reviewPending', { n: pendingCount })}</span>
               </button>
@@ -436,15 +489,16 @@ export const App: React.FC = () => {
             {/* Live Email Harvester Activity Pill (Visible whenever sync is actively running) */}
             {syncProgress?.is_running && (
               <button
+                type="button"
                 onClick={() => setIsSyncTrackerOpen(true)}
-                className="px-2.5 py-1.5 rounded-xl bg-indigo-500/10 dark:bg-indigo-950/60 border border-indigo-500/40 text-indigo-600 dark:text-indigo-400 text-xs font-semibold flex items-center gap-1.5 cursor-pointer hover:bg-indigo-500/20 transition shadow-xs animate-pulse"
+                className="px-2.5 py-1.5 rounded-xl bg-indigo-500/10 dark:bg-indigo-950/60 border border-indigo-500/40 text-indigo-600 dark:text-indigo-400 text-xs font-semibold flex items-center gap-1.5 cursor-pointer hover:bg-indigo-500/20 transition shadow-xs"
                 title={t('emailSyncPillTooltip')}
               >
-                <span className="w-2 h-2 rounded-full bg-indigo-500 animate-ping shrink-0" />
+                <span className="w-2 h-2 rounded-full bg-indigo-500 motion-safe:animate-ping shrink-0" />
                 <span className="hidden sm:inline">
                   {t('emailSyncingPill', { broker: syncProgress.broker || '...' })}
                 </span>
-                <span className="sm:hidden text-[10px]">Syncing</span>
+                <span className="sm:hidden text-[11px]">{t('syncingStatusLabel')}</span>
               </button>
             )}
 
@@ -463,10 +517,11 @@ export const App: React.FC = () => {
 
             {/* Theme Toggle Button */}
             <button
+              type="button"
               onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
               className="p-2 rounded-xl text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 border border-transparent hover:border-slate-200 dark:hover:border-slate-700 transition cursor-pointer"
               title={theme === 'dark' ? t('themeLight') : t('themeDark')}
-              aria-label="Toggle Theme"
+              aria-label={t('toggleThemeLabel')}
             >
               {theme === 'dark' ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4 text-slate-600" />}
             </button>
@@ -589,10 +644,12 @@ export const App: React.FC = () => {
                       const isPos = parseFloat(upl) >= 0;
 
                       return (
-                        <div
+                        <button
+                          type="button"
                           key={plat}
+                          aria-pressed={selectedPlatform === plat}
                           onClick={() => setSelectedPlatform(selectedPlatform === plat ? 'ALL' : plat)}
-                          className={`p-4 rounded-xl border cursor-pointer transition ${
+                          className={`w-full text-left p-4 rounded-xl border cursor-pointer transition ${
                             selectedPlatform === plat
                               ? 'border-indigo-500 bg-indigo-50 dark:bg-indigo-950/20 shadow-sm'
                               : 'border-slate-200 bg-white hover:border-indigo-300 dark:border-slate-800 dark:bg-slate-950/40 dark:hover:border-slate-700'
@@ -609,7 +666,7 @@ export const App: React.FC = () => {
                               <div className="text-xs text-slate-400">{t('marketValHeader')}</div>
                               <div className="text-base font-bold text-slate-900 dark:text-white font-mono">
                                 {p ? formatDisplayMoney(p.market_value) : '0.00'}{' '}
-                                <span className="text-[10px] text-slate-400">THB</span>
+                                <span className="text-xs text-slate-400">THB</span>
                               </div>
                             </div>
                             <div className="text-right">
@@ -627,7 +684,7 @@ export const App: React.FC = () => {
                               </div>
                             </div>
                           </div>
-                        </div>
+                        </button>
                       );
                     })}
                   </div>

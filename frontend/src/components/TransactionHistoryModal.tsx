@@ -1,8 +1,11 @@
 import React, { useState, useEffect } from 'react';
-import { X, Trash2, Calendar, FileText } from 'lucide-react';
+import { Trash2, Calendar, FileText } from 'lucide-react';
 import { getTransactions, deleteTransaction, type Transaction } from '../lib/api';
 import { PlatformBadge } from './PlatformBadge';
 import { useI18n } from '../lib/i18n';
+import { useConfirm } from '../lib/confirm';
+import { useToast } from '../lib/toast';
+import { Modal } from './ui/Modal';
 
 interface Props {
   isOpen: boolean;
@@ -12,6 +15,8 @@ interface Props {
 
 export const TransactionHistoryModal: React.FC<Props> = ({ isOpen, onClose, onChanged }) => {
   const { t } = useI18n();
+  const confirm = useConfirm();
+  const toast = useToast();
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [loading, setLoading] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
@@ -35,7 +40,8 @@ export const TransactionHistoryModal: React.FC<Props> = ({ isOpen, onClose, onCh
   }, [isOpen]);
 
   const handleDelete = async (id: string) => {
-    if (!confirm(t('confirmDelete'))) return;
+    const ok = await confirm({ message: t('confirmDelete'), variant: 'danger' });
+    if (!ok) return;
     setDeletingId(id);
     try {
       await deleteTransaction(id);
@@ -43,30 +49,36 @@ export const TransactionHistoryModal: React.FC<Props> = ({ isOpen, onClose, onCh
       onChanged();
     } catch (e) {
       console.error(e);
-      alert(t('deleteFailed'));
+      toast.error(t('deleteFailed'));
     } finally {
       setDeletingId(null);
     }
   };
 
-  if (!isOpen) return null;
-
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm animate-fade-in">
-      <div className="modal-card bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-4xl p-6 shadow-2xl relative flex flex-col max-h-[85vh]">
-        <button
-          onClick={onClose}
-          className="absolute top-5 right-5 text-slate-400 hover:text-white p-1 rounded-lg hover:bg-slate-800 transition cursor-pointer"
-        >
-          <X className="w-5 h-5" />
-        </button>
-
-        <div className="flex items-center gap-2 mb-4">
+    <Modal
+      isOpen={isOpen}
+      onClose={onClose}
+      maxWidthClass="max-w-4xl"
+      title={
+        <span className="flex items-center gap-2">
           <Calendar className="w-5 h-5 text-indigo-400" />
-          <h2 className="text-xl font-bold text-white">{t('historyTitle')}</h2>
+          <span>{t('historyTitle')}</span>
+        </span>
+      }
+      footer={
+        <div className="flex justify-end">
+          <button
+            type="button"
+            onClick={onClose}
+            className="btn-header-secondary px-4 py-2 rounded-xl border text-xs font-semibold transition cursor-pointer"
+          >
+            {t('btnClose')}
+          </button>
         </div>
-
-        <div className="overflow-y-auto flex-1 border border-slate-800 rounded-xl">
+      }
+    >
+      <div className="overflow-y-auto border border-slate-200 dark:border-slate-800 rounded-xl">
           {loading ? (
             <div className="p-8 text-center text-slate-400 text-sm">{t('loading')}</div>
           ) : transactions.length === 0 ? (
@@ -76,7 +88,7 @@ export const TransactionHistoryModal: React.FC<Props> = ({ isOpen, onClose, onCh
             </div>
           ) : (
             <table className="w-full text-left text-xs sm:text-sm">
-              <thead className="bg-slate-950/80 text-slate-400 sticky top-0 border-b border-slate-800 uppercase text-[10px] tracking-wider">
+              <thead className="bg-slate-50 dark:bg-slate-950/80 text-slate-500 dark:text-slate-400 sticky top-0 border-b border-slate-200 dark:border-slate-800 uppercase text-xs tracking-wider">
                 <tr>
                   <th className="py-3 px-4">{t('transDate')}</th>
                   <th className="py-3 px-4">{t('transType')}</th>
@@ -137,16 +149,6 @@ export const TransactionHistoryModal: React.FC<Props> = ({ isOpen, onClose, onCh
             </table>
           )}
         </div>
-
-        <div className="mt-4 flex justify-end">
-          <button
-            onClick={onClose}
-            className="btn-header-secondary px-4 py-2 rounded-xl border text-xs font-semibold transition cursor-pointer"
-          >
-            {t('btnClose')}
-          </button>
-        </div>
-      </div>
-    </div>
+    </Modal>
   );
 };

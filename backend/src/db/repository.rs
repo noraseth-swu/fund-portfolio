@@ -2152,6 +2152,9 @@ impl Repository {
                     proj_id_opt.unwrap_or_else(|| fund_abbr_opt.clone().unwrap_or(raw_fund));
                 let fund_abbr = fund_abbr_opt.unwrap_or_else(|| proj_id.clone());
 
+                let normalized_type = TransactionType::try_from_str(&trans_type_str)
+                    .map_err(|e| format!("Invalid trans_type for pending {}: {}", id, e))?;
+                let normalized_type_str = normalized_type.as_str().to_string();
                 let units = Decimal::from_str(&units_str).unwrap_or(Decimal::ZERO);
                 let total_amount = Decimal::from_str(&amount_str).unwrap_or(Decimal::ZERO);
 
@@ -2161,7 +2164,7 @@ impl Repository {
                     &proj_id,
                     Some(fund_abbr.as_str()),
                     &trans_date,
-                    &trans_type_str,
+                    &normalized_type_str,
                     &units,
                     &total_amount,
                     note.as_deref(),
@@ -2189,7 +2192,7 @@ impl Repository {
                 .bind(&proj_id)
                 .bind(&fund_abbr)
                 .bind(&platform_str)
-                .bind(&trans_type_str)
+                .bind(&normalized_type_str)
                 .bind(&trans_date)
                 .bind(&units_str)
                 .bind(&price_str)
@@ -2236,16 +2239,20 @@ impl Repository {
         pool: &DbPool,
         user_id: &str,
     ) -> Result<serde_json::Value, Box<dyn std::error::Error + Send + Sync>> {
-        let total_emails: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM processed_emails")
-            .fetch_one(pool)
-            .await
-            .unwrap_or(0);
-
-        let broker_rows: Vec<(String, i64)> =
-            sqlx::query_as("SELECT broker, COUNT(*) FROM processed_emails GROUP BY broker")
-                .fetch_all(pool)
+        let total_emails: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM processed_emails WHERE user_id = ?1")
+                .bind(user_id)
+                .fetch_one(pool)
                 .await
-                .unwrap_or_default();
+                .unwrap_or(0);
+
+        let broker_rows: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT broker, COUNT(*) FROM processed_emails WHERE user_id = ?1 GROUP BY broker",
+        )
+        .bind(user_id)
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default();
 
         let mut by_broker = serde_json::Map::new();
         for (broker, count) in broker_rows {
@@ -2253,7 +2260,8 @@ impl Repository {
         }
 
         let total_attachments: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM processed_attachments")
+            sqlx::query_scalar("SELECT COUNT(*) FROM processed_attachments WHERE user_id = ?1")
+                .bind(user_id)
                 .fetch_one(pool)
                 .await
                 .unwrap_or(0);
@@ -2286,15 +2294,18 @@ impl Repository {
 
         let deleted_emails = match broker {
             Some(b) if !b.is_empty() && b.to_uppercase() != "ALL" => {
-                let res =
-                    sqlx::query("DELETE FROM processed_emails WHERE UPPER(broker) = UPPER(?1)")
-                        .bind(b)
-                        .execute(&mut *tx)
-                        .await?;
+                let res = sqlx::query(
+                    "DELETE FROM processed_emails WHERE user_id = ?1 AND UPPER(broker) = UPPER(?2)",
+                )
+                .bind(user_id)
+                .bind(b)
+                .execute(&mut *tx)
+                .await?;
                 res.rows_affected()
             }
             _ => {
-                let res = sqlx::query("DELETE FROM processed_emails")
+                let res = sqlx::query("DELETE FROM processed_emails WHERE user_id = ?1")
+                    .bind(user_id)
                     .execute(&mut *tx)
                     .await?;
                 res.rows_affected()
@@ -2302,7 +2313,8 @@ impl Repository {
         };
 
         let deleted_attachments = if clear_attachments {
-            let res = sqlx::query("DELETE FROM processed_attachments")
+            let res = sqlx::query("DELETE FROM processed_attachments WHERE user_id = ?1")
+                .bind(user_id)
                 .execute(&mut *tx)
                 .await?;
             res.rows_affected()
@@ -2345,14 +2357,16 @@ impl Repository {
     /// ดึงรายการอีเมลในแคชพร้อมค้นหา/กรอง
     pub async fn list_cached_emails(
         pool: &DbPool,
+        user_id: &str,
         broker: Option<&str>,
         limit: i64,
     ) -> Result<Vec<serde_json::Value>, Box<dyn std::error::Error + Send + Sync>> {
         let rows = match broker {
             Some(b) if !b.is_empty() && b.to_uppercase() != "ALL" => {
                 sqlx::query(
-                    "SELECT message_id, broker, subject, email_date, tx_count, created_at FROM processed_emails WHERE UPPER(broker) = UPPER(?1) ORDER BY created_at DESC LIMIT ?2"
+                    "SELECT message_id, broker, subject, email_date, tx_count, created_at FROM processed_emails WHERE user_id = ?1 AND UPPER(broker) = UPPER(?2) ORDER BY created_at DESC LIMIT ?3"
                 )
+                .bind(user_id)
                 .bind(b)
                 .bind(limit)
                 .fetch_all(pool)
@@ -2360,8 +2374,9 @@ impl Repository {
             }
             _ => {
                 sqlx::query(
-                    "SELECT message_id, broker, subject, email_date, tx_count, created_at FROM processed_emails ORDER BY created_at DESC LIMIT ?1"
+                    "SELECT message_id, broker, subject, email_date, tx_count, created_at FROM processed_emails WHERE user_id = ?1 ORDER BY created_at DESC LIMIT ?2"
                 )
+                .bind(user_id)
                 .bind(limit)
                 .fetch_all(pool)
                 .await?
@@ -2386,9 +2401,11 @@ impl Repository {
     /// ลบอีเมลฉบับเดียวออกจากแคชเพื่อให้ resync เฉพาะฉบับนั้น
     pub async fn delete_cached_email(
         pool: &DbPool,
+        user_id: &str,
         message_id: &str,
     ) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
-        let res = sqlx::query("DELETE FROM processed_emails WHERE message_id = ?1")
+        let res = sqlx::query("DELETE FROM processed_emails WHERE user_id = ?1 AND message_id = ?2")
+            .bind(user_id)
             .bind(message_id)
             .execute(pool)
             .await?;

@@ -39,11 +39,18 @@ export const CommaNumberInput: React.FC<CommaNumberInputProps> = ({
           return;
         }
         if (!/^\d*\.?\d*$/.test(raw)) return;
-        setEditingText(e.target.value);
         let num = Number(raw);
         if (!Number.isFinite(num)) num = 0;
-        if (typeof min === 'number') num = Math.max(min, num);
-        if (typeof max === 'number') num = Math.min(max, num);
+        let nextText = e.target.value;
+        if (typeof min === 'number' && num < min) {
+          num = min;
+          nextText = String(min);
+        }
+        if (typeof max === 'number' && num > max) {
+          num = max;
+          nextText = String(max);
+        }
+        setEditingText(nextText);
         onChange(num);
       }}
       className={className}

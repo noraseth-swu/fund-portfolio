@@ -58,9 +58,11 @@ export const TransactionHistoryPage: React.FC<Props> = ({
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
-  // Sorting
+  // Sorting & Pagination (Slice 40.14)
   const [sortField, setSortField] = useState<SortField>('trans_date');
   const [sortOrder, setSortOrder] = useState<SortOrder>('desc');
+  const [currentPage, setCurrentPage] = useState<number>(1);
+  const PAGE_SIZE = 100;
 
   const loadData = async () => {
     setLoading(true);
@@ -585,7 +587,9 @@ export const TransactionHistoryPage: React.FC<Props> = ({
                   </td>
                 </tr>
               ) : (
-                filteredTransactions.map(item => {
+                filteredTransactions
+                  .slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE)
+                  .map(item => {
                   const isSelected = selectedIds.has(item.id);
                   const isBuy = item.trans_type.toUpperCase() === 'BUY';
                   const isSell = item.trans_type.toUpperCase() === 'SELL';
@@ -827,6 +831,41 @@ export const TransactionHistoryPage: React.FC<Props> = ({
           </div>
         </div>
       )}
+
+      {/* Pagination Bar when > 100 rows (Slice 40.14) */}
+      {filteredTransactions.length > PAGE_SIZE && (() => {
+        const totalPages = Math.max(1, Math.ceil(filteredTransactions.length / PAGE_SIZE));
+        const safePage = Math.min(currentPage, totalPages);
+        return (
+          <div className="flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800 rounded-xl px-4 py-3 text-xs text-slate-600 dark:text-slate-400">
+            <span>
+              {t('marketPageInfo', {
+                page: safePage,
+                totalPages,
+                total: filteredTransactions.length.toLocaleString(),
+              })}
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={safePage <= 1}
+                onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 font-semibold disabled:opacity-40 cursor-pointer"
+              >
+                {t('prevPageBtn')}
+              </button>
+              <button
+                type="button"
+                disabled={safePage >= totalPages}
+                onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 font-semibold disabled:opacity-40 cursor-pointer"
+              >
+                {t('nextPageBtn')}
+              </button>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Create Transaction Modal directly from History Page */}
       {isAddModalOpen && (

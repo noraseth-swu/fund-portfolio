@@ -117,13 +117,21 @@ export async function createTransaction(payload: {
   total_amount?: string;
   fee?: string;
   note?: string;
-}): Promise<Transaction> {
+  allow_duplicate?: boolean;
+}): Promise<{ success: boolean; inserted: boolean; transaction: Transaction }> {
   const res = await authFetch(`${API_BASE}/transactions`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
-  if (!res.ok) throw new Error('Failed to create transaction');
+  if (!res.ok) {
+    const err = new Error(
+      res.status === 409 ? 'Duplicate transaction detected' : 'Failed to create transaction'
+    ) as Error & { status?: number; isDuplicate?: boolean };
+    err.status = res.status;
+    err.isDuplicate = res.status === 409;
+    throw err;
+  }
   return res.json();
 }
 
@@ -1128,6 +1136,7 @@ export interface TaxYearRules {
   ssf_max: number;
   thai_esg_max: number;
   thai_esgx_enabled: boolean;
+  thai_esgx_max?: number;
   easy_e_receipt_enabled: boolean;
   easy_e_receipt_max: number;
   domestic_travel_enabled: boolean;
@@ -1208,6 +1217,24 @@ export async function upsertPayrollRecord(payload: {
     body: JSON.stringify(payload),
   });
   if (!res.ok) throw new Error('Failed to save payroll record');
+  return res.json();
+}
+
+export async function updatePayrollRecord(
+  id: string,
+  payload: Parameters<typeof upsertPayrollRecord>[0]
+): Promise<{ success: boolean; id: string; pay_month: string }> {
+  const res = await authFetch(`${API_BASE}/payroll/records/${id}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    const err = new Error(errText || 'Failed to update payroll record') as Error & { status?: number };
+    err.status = res.status;
+    throw err;
+  }
   return res.json();
 }
 

@@ -7,6 +7,8 @@ use axum::{
     http::StatusCode,
     response::IntoResponse,
 };
+use rust_decimal::Decimal;
+use rust_decimal::prelude::ToPrimitive;
 use serde::{Deserialize, Serialize};
 use sqlx::Row;
 use std::sync::Arc;
@@ -274,6 +276,7 @@ pub struct TaxYearRules {
     pub ssf_max: f64,
     pub thai_esg_max: f64,
     pub thai_esgx_enabled: bool,
+    pub thai_esgx_max: f64,
     pub easy_e_receipt_enabled: bool,
     pub easy_e_receipt_max: f64,
     pub domestic_travel_enabled: bool,
@@ -295,6 +298,7 @@ impl TaxYearRules {
                 ssf_max: 200_000.0,
                 thai_esg_max: 300_000.0,
                 thai_esgx_enabled: false,
+                thai_esgx_max: 0.0,
                 easy_e_receipt_enabled: true,
                 easy_e_receipt_max: 50_000.0,
                 domestic_travel_enabled: false,
@@ -311,6 +315,7 @@ impl TaxYearRules {
                 ssf_max: 0.0,
                 thai_esg_max: 300_000.0,
                 thai_esgx_enabled: true,
+                thai_esgx_max: 300_000.0,
                 easy_e_receipt_enabled: true,
                 easy_e_receipt_max: 50_000.0,
                 domestic_travel_enabled: true,
@@ -327,6 +332,7 @@ impl TaxYearRules {
                 ssf_max: 0.0,
                 thai_esg_max: 300_000.0,
                 thai_esgx_enabled: false,
+                thai_esgx_max: 0.0,
                 easy_e_receipt_enabled: false,
                 easy_e_receipt_max: 0.0,
                 domestic_travel_enabled: false,
@@ -387,251 +393,281 @@ fn parse_tax_year_from_pay_month(pay_month: &str) -> Option<i32> {
     Some(year)
 }
 
-pub fn compute_progressive_brackets(net_income: f64) -> (f64, f64, Vec<TaxBracketStep>) {
-    let brackets_def: [(f64, Option<f64>, f64); 8] = [
-        (0.0, Some(150_000.0), 0.0),
-        (150_000.0, Some(300_000.0), 5.0),
-        (300_000.0, Some(500_000.0), 10.0),
-        (500_000.0, Some(750_000.0), 15.0),
-        (750_000.0, Some(1_000_000.0), 20.0),
-        (1_000_000.0, Some(2_000_000.0), 25.0),
-        (2_000_000.0, Some(5_000_000.0), 30.0),
-        (5_000_000.0, None, 35.0),
+fn dec(v: f64) -> Decimal {
+    if !v.is_finite() {
+        return Decimal::ZERO;
+    }
+    Decimal::from_f64_retain(v).unwrap_or(Decimal::ZERO)
+}
+
+fn dec_non_neg(v: f64) -> Decimal {
+    dec(v).max(Decimal::ZERO)
+}
+
+fn dec_to_f64(d: Decimal) -> f64 {
+    d.round_dp(2).to_f64().unwrap_or(0.0)
+}
+
+fn compute_progressive_brackets_dec(net_income: Decimal) -> (Decimal, Decimal, Vec<TaxBracketStep>) {
+    let brackets_def: [(i64, Option<i64>, i64); 8] = [
+        (0, Some(150_000), 0),
+        (150_000, Some(300_000), 5),
+        (300_000, Some(500_000), 10),
+        (500_000, Some(750_000), 15),
+        (750_000, Some(1_000_000), 20),
+        (1_000_000, Some(2_000_000), 25),
+        (2_000_000, Some(5_000_000), 30),
+        (5_000_000, None, 35),
     ];
 
-    let mut total_tax = 0.0;
-    let mut marginal_rate = 0.0;
+    let hundred = Decimal::from(100);
+    let mut total_tax = Decimal::ZERO;
+    let mut marginal_rate = Decimal::ZERO;
     let mut steps = Vec::with_capacity(8);
 
-    for (min_inc, max_inc, rate) in brackets_def {
+    for (min_i, max_opt, rate_i) in brackets_def {
+        let min_inc = Decimal::from(min_i);
+        let rate = Decimal::from(rate_i);
         let taxable_in_bracket = if net_income <= min_inc {
-            0.0
-        } else if let Some(max_v) = max_inc {
-            (net_income.min(max_v) - min_inc).max(0.0)
+            Decimal::ZERO
+        } else if let Some(max_v) = max_opt {
+            (net_income.min(Decimal::from(max_v)) - min_inc).max(Decimal::ZERO)
         } else {
-            (net_income - min_inc).max(0.0)
+            (net_income - min_inc).max(Decimal::ZERO)
         };
-        let tax_in_bracket = round2(taxable_in_bracket * (rate / 100.0));
-        if taxable_in_bracket > 0.0 {
+        let tax_in_bracket = (taxable_in_bracket * rate / hundred).round_dp(2);
+        if taxable_in_bracket > Decimal::ZERO {
             marginal_rate = rate;
         }
         total_tax += tax_in_bracket;
         steps.push(TaxBracketStep {
-            min_income: min_inc,
-            max_income: max_inc,
-            rate_percent: rate,
-            taxable_in_bracket: round2(taxable_in_bracket),
-            tax_in_bracket,
+            min_income: min_i as f64,
+            max_income: max_opt.map(|m| m as f64),
+            rate_percent: rate_i as f64,
+            taxable_in_bracket: dec_to_f64(taxable_in_bracket),
+            tax_in_bracket: dec_to_f64(tax_in_bracket),
         });
     }
 
-    (round2(total_tax), marginal_rate, steps)
+    (total_tax.round_dp(2), marginal_rate, steps)
 }
 
-/// คำนวณภาษีเงินได้บุคคลธรรมดาตามโครงสร้าง ภ.ง.ด.90/91 ของกรมสรรพากร
+pub fn compute_progressive_brackets(net_income: f64) -> (f64, f64, Vec<TaxBracketStep>) {
+    let (tax, rate, steps) = compute_progressive_brackets_dec(dec_non_neg(net_income));
+    (dec_to_f64(tax), dec_to_f64(rate), steps)
+}
+
+/// คำนวณภาษีเงินได้บุคคลธรรมดาตามโครงสร้าง ภ.ง.ด.90/91 ของกรมสรรพากร (ใช้ Decimal เพื่อความแม่นยำทางการเงิน)
 pub fn calculate_thai_pit(
     totals: &PayrollYtdTotals,
     profile: &TaxProfile,
     portfolio: &PortfolioTaxPurchases,
 ) -> (TaxCalculationResult, TaxQuotaSummary) {
-    let income_40_1_gross = round2(totals.total_income_40_1);
-    let total_assessable_base = round2(income_40_1_gross + profile.income_40_2.max(0.0));
+    let income_40_1_gross = dec_non_neg(totals.total_income_40_1).round_dp(2);
+    let income_40_2 = dec_non_neg(profile.income_40_2).round_dp(2);
+    let total_assessable_base = (income_40_1_gross + income_40_2).round_dp(2);
 
-    // กฎ ภ.ง.ด.90: เงินสะสม PVD ส่วนที่เกิน 10,000 บาท หักจากเงินได้ 40(1) ก่อน (สูงสุดตามเพดาน 15% ของค่าจ้างหรือ 500k)
-    // ส่วนที่ไม่เกิน 10,000 บาท นำไปใส่ในใบแนบค่าลดหย่อน ข้อ 8
-    let pvd_total = totals.pvd_employee.max(0.0).min(500_000.0);
-    let pvd_under_10k = pvd_total.min(10_000.0);
-    let pvd_over_10k = (pvd_total - 10_000.0).max(0.0).min(income_40_1_gross);
+    // กฎ ภ.ง.ด.90: PVD ได้รับยกเว้น/ลดหย่อนรวมกันไม่เกิน 15% ของค่าจ้าง 40(1) และไม่เกิน 500,000 บาท
+    // ส่วนไม่เกิน 10,000 บาท ใส่ในใบแนบข้อ 8, ส่วนที่เกิน 10,000 บาท ยกเว้นจากเงินได้ 40(1)
+    let d10k = Decimal::from(10_000);
+    let d500k = Decimal::from(500_000);
+    let pvd_15pct_cap = (income_40_1_gross * dec(0.15)).round_dp(2);
+    let pvd_total = dec_non_neg(totals.pvd_employee)
+        .min(d500k)
+        .min(pvd_15pct_cap);
+    let pvd_under_10k = pvd_total.min(d10k);
+    let pvd_over_10k = (pvd_total - d10k).max(Decimal::ZERO).min(income_40_1_gross);
 
-    let net_40_1 = (income_40_1_gross - pvd_over_10k).max(0.0);
-    let assessable_after_pvd = round2(net_40_1 + profile.income_40_2.max(0.0));
+    let net_40_1 = (income_40_1_gross - pvd_over_10k).max(Decimal::ZERO);
+    let assessable_after_pvd = (net_40_1 + income_40_2).round_dp(2);
 
     // หักค่าใช้จ่ายเหมา 50% แต่ไม่เกิน 100,000 บาท
-    let standard_expense = round2((assessable_after_pvd * 0.5).min(100_000.0));
-    let income_after_expense = round2((assessable_after_pvd - standard_expense).max(0.0));
+    let d100k = Decimal::from(100_000);
+    let standard_expense = (assessable_after_pvd * dec(0.5)).min(d100k).round_dp(2);
+    let income_after_expense = (assessable_after_pvd - standard_expense)
+        .max(Decimal::ZERO)
+        .round_dp(2);
 
     // ค่าลดหย่อนส่วนตัวและครอบครัว
-    let personal = profile.personal_allowance.max(0.0).min(60_000.0);
-    let spouse = profile.spouse_allowance.max(0.0).min(60_000.0);
-    let child = profile.child_allowance.max(0.0);
-    let parent = profile.parent_allowance.max(0.0).min(120_000.0);
-    let disabled = profile.disabled_allowance.max(0.0);
-    let parent_health = profile.parent_health_insurance.max(0.0).min(15_000.0);
+    let personal = dec_non_neg(profile.personal_allowance).min(Decimal::from(60_000));
+    let spouse = dec_non_neg(profile.spouse_allowance).min(Decimal::from(60_000));
+    let child = dec_non_neg(profile.child_allowance);
+    let parent = dec_non_neg(profile.parent_allowance).min(Decimal::from(120_000));
+    let disabled = dec_non_neg(profile.disabled_allowance);
+    let parent_health = dec_non_neg(profile.parent_health_insurance).min(Decimal::from(15_000));
 
     // เบี้ยประกันชีวิต + ประกันสุขภาพตนเอง รวมกันไม่เกิน 100,000 บาท (สุขภาพสูงสุด 25,000 บาท)
-    let health_capped = profile.health_insurance.max(0.0).min(25_000.0);
-    let life_plus_health = (profile.life_insurance.max(0.0) + health_capped).min(100_000.0);
+    let health_capped = dec_non_neg(profile.health_insurance).min(Decimal::from(25_000));
+    let life_plus_health = (dec_non_neg(profile.life_insurance) + health_capped).min(d100k);
 
     let rules = TaxYearRules::for_year(profile.tax_year);
+    let sso = dec_non_neg(totals.social_security).min(dec_non_neg(rules.sso_max));
 
-    // ประกันสังคม (อ้างอิงเพดานจาก TaxYearRules)
-    let sso = totals.social_security.max(0.0).min(rules.sso_max);
-
-    let home_interest = profile.home_loan_interest.max(0.0).min(100_000.0);
-    let political_party = profile.political_party_donation.max(0.0).min(10_000.0);
+    let home_interest = dec_non_neg(profile.home_loan_interest).min(d100k);
+    let political_party = dec_non_neg(profile.political_party_donation).min(d10k);
     let easy_e_receipt = if rules.easy_e_receipt_enabled {
-        profile
-            .easy_e_receipt
-            .max(0.0)
-            .min(rules.easy_e_receipt_max)
+        dec_non_neg(profile.easy_e_receipt).min(dec_non_neg(rules.easy_e_receipt_max))
     } else {
-        0.0
+        Decimal::ZERO
     };
     let domestic_travel = if rules.domestic_travel_enabled {
-        profile
-            .domestic_travel_allowance
-            .max(0.0)
-            .min(rules.domestic_travel_max)
+        dec_non_neg(profile.domestic_travel_allowance).min(dec_non_neg(rules.domestic_travel_max))
     } else {
-        0.0
+        Decimal::ZERO
     };
 
-    // กองทุนรวมเพื่อการเลี้ยงชีพ (RMF) + SSF + บำนาญ + PVD <= 500,000 บาท
-    let thirty_pct_income = round2(total_assessable_base * 0.30);
-    let retirement_cap = 500_000.0;
-    let remaining_after_pvd = (retirement_cap - pvd_total).max(0.0);
+    // กองทุนรวมเพื่อการเลี้ยงชีพ (RMF) + SSF + บำนาญ + กอช. + PVD <= 500,000 บาท
+    let thirty_pct_income = (total_assessable_base * dec(0.30)).round_dp(2);
+    let retirement_cap = d500k;
+    let remaining_after_pvd = (retirement_cap - pvd_total).max(Decimal::ZERO);
 
-    let rmf_max_quota = round2(thirty_pct_income.min(remaining_after_pvd));
-    let rmf_used = round2(portfolio.rmf_amount.max(0.0).min(rmf_max_quota));
+    let rmf_max_quota = thirty_pct_income.min(remaining_after_pvd).round_dp(2);
+    let rmf_used = dec_non_neg(portfolio.rmf_amount)
+        .min(rmf_max_quota)
+        .round_dp(2);
 
     let ssf_cap = if rules.ssf_enabled {
-        round2(thirty_pct_income.min(rules.ssf_max))
+        thirty_pct_income
+            .min(dec_non_neg(rules.ssf_max))
+            .round_dp(2)
     } else {
-        0.0
+        Decimal::ZERO
     };
-    let ssf_used = round2(
-        portfolio
-            .ssf_amount
-            .max(0.0)
-            .min(ssf_cap)
-            .min((remaining_after_pvd - rmf_used).max(0.0)),
-    );
+    let ssf_used = dec_non_neg(portfolio.ssf_amount)
+        .min(ssf_cap)
+        .min((remaining_after_pvd - rmf_used).max(Decimal::ZERO))
+        .round_dp(2);
 
-    let pension_max = round2(
-        (total_assessable_base * 0.15)
-            .min(200_000.0)
-            .min((remaining_after_pvd - rmf_used - ssf_used).max(0.0)),
-    );
-    let pension_used = round2(profile.pension_insurance.max(0.0).min(pension_max));
-    let nsf_used = round2(
-        profile
-            .nsf_contribution
-            .max(0.0)
-            .min(30_000.0)
-            .min((remaining_after_pvd - rmf_used - ssf_used - pension_used).max(0.0)),
-    );
+    let pension_max = (total_assessable_base * dec(0.15))
+        .min(Decimal::from(200_000))
+        .min((remaining_after_pvd - rmf_used - ssf_used).max(Decimal::ZERO))
+        .round_dp(2);
+    let pension_used = dec_non_neg(profile.pension_insurance)
+        .min(pension_max)
+        .round_dp(2);
+    let nsf_used = dec_non_neg(profile.nsf_contribution)
+        .min(Decimal::from(30_000))
+        .min((remaining_after_pvd - rmf_used - ssf_used - pension_used).max(Decimal::ZERO))
+        .round_dp(2);
 
-    // ThaiESG / ThaiESGX แยกวงเงินต่างหาก: สูงสุด 30% ของเงินได้พึงประเมิน และไม่เกิน 300,000 บาท
-    let thai_esg_max_quota = round2(thirty_pct_income.min(rules.thai_esg_max));
-    let thai_esgx_input = if rules.thai_esgx_enabled {
-        profile.thai_esgx.max(0.0)
+    // ThaiESG (สูงสุด 30% ไม่เกิน 300,000) และ ThaiESGX (วงเงินแยก 30% ไม่เกิน 300,000 ในปี 2025)
+    let thai_esg_max_quota = thirty_pct_income
+        .min(dec_non_neg(rules.thai_esg_max))
+        .round_dp(2);
+    let thai_esg_used = dec_non_neg(portfolio.thai_esg_amount)
+        .min(thai_esg_max_quota)
+        .round_dp(2);
+
+    let thai_esgx_used = if rules.thai_esgx_enabled {
+        let esgx_cap = thirty_pct_income
+            .min(dec_non_neg(rules.thai_esgx_max))
+            .round_dp(2);
+        dec_non_neg(profile.thai_esgx).min(esgx_cap).round_dp(2)
     } else {
-        0.0
+        Decimal::ZERO
     };
-    let thai_esg_used =
-        round2((portfolio.thai_esg_amount.max(0.0) + thai_esgx_input).min(thai_esg_max_quota));
 
-    let pregnancy = profile.pregnancy_childbirth.max(0.0).min(60_000.0);
-    let social_ent = profile.social_enterprise.max(0.0).min(100_000.0);
+    let pregnancy = dec_non_neg(profile.pregnancy_childbirth).min(Decimal::from(60_000));
+    let social_ent = dec_non_neg(profile.social_enterprise).min(d100k);
     let home_build = if rules.home_construction_enabled {
-        profile
-            .home_construction
-            .max(0.0)
-            .min(rules.home_construction_max)
+        dec_non_neg(profile.home_construction).min(dec_non_neg(rules.home_construction_max))
     } else {
-        0.0
+        Decimal::ZERO
     };
     let art_buy = if rules.art_purchase_enabled {
-        profile.art_purchase.max(0.0).min(rules.art_purchase_max)
+        dec_non_neg(profile.art_purchase).min(dec_non_neg(rules.art_purchase_max))
     } else {
-        0.0
+        Decimal::ZERO
     };
 
-    let personal_and_other = round2(
-        personal
-            + spouse
-            + child
-            + parent
-            + disabled
-            + parent_health
-            + life_plus_health
-            + sso
-            + nsf_used
-            + home_interest
-            + pregnancy
-            + political_party
-            + social_ent
-            + easy_e_receipt
-            + home_build
-            + art_buy
-            + domestic_travel
-            + pension_used
-            + profile.other_deduction.max(0.0),
-    );
+    let personal_and_other = (personal
+        + spouse
+        + child
+        + parent
+        + disabled
+        + parent_health
+        + life_plus_health
+        + sso
+        + nsf_used
+        + home_interest
+        + pregnancy
+        + political_party
+        + social_ent
+        + easy_e_receipt
+        + home_build
+        + art_buy
+        + domestic_travel
+        + pension_used
+        + thai_esgx_used
+        + dec_non_neg(profile.other_deduction))
+    .round_dp(2);
 
-    let portfolio_fund_deduction = round2(rmf_used + ssf_used + thai_esg_used);
-    let total_allowances = round2(pvd_under_10k + personal_and_other + portfolio_fund_deduction);
+    let portfolio_fund_deduction = (rmf_used + ssf_used + thai_esg_used).round_dp(2);
+    let total_allowances = (pvd_under_10k + personal_and_other + portfolio_fund_deduction).round_dp(2);
 
-    let before_donation = (income_after_expense - total_allowances).max(0.0);
-    // บริจาค 2 เท่า + บริจาคทั่วไป (ไม่เกินอย่างละ 10% ของเงินได้หลังหักค่าใช้จ่ายและค่าลดหย่อน)
-    let edu_2x = round2((profile.donation_education_2x.max(0.0) * 2.0).min(before_donation * 0.10));
-    let after_edu = (before_donation - edu_2x).max(0.0);
-    let gen_don = round2(profile.donation_general.max(0.0).min(after_edu * 0.10));
-    let donation_deduction = round2(edu_2x + gen_don);
+    let before_donation = (income_after_expense - total_allowances).max(Decimal::ZERO);
+    let ten_pct = dec(0.10);
+    let edu_2x = (dec_non_neg(profile.donation_education_2x) * Decimal::from(2))
+        .min(before_donation * ten_pct)
+        .round_dp(2);
+    let after_edu = (before_donation - edu_2x).max(Decimal::ZERO);
+    let gen_don = dec_non_neg(profile.donation_general)
+        .min(after_edu * ten_pct)
+        .round_dp(2);
+    let donation_deduction = (edu_2x + gen_don).round_dp(2);
 
-    let net_taxable_income = round2((after_edu - gen_don).max(0.0));
+    let net_taxable_income = (after_edu - gen_don).max(Decimal::ZERO).round_dp(2);
     let (calculated_tax, marginal_rate, brackets) =
-        compute_progressive_brackets(net_taxable_income);
+        compute_progressive_brackets_dec(net_taxable_income);
 
-    // ภาษีขั้นต่ำ 0.5% สำหรับเงินได้ที่ไม่ใช่ 40(1) กรณี >= 120,000 บาท และคำนวณเกิน 5,000 บาท
-    let min_tax_40_2 = if profile.income_40_2 >= 120_000.0 {
-        let m = round2(profile.income_40_2 * 0.005);
-        if m > 5_000.0 { m } else { 0.0 }
+    let min_tax_40_2 = if income_40_2 >= Decimal::from(120_000) {
+        let m = (income_40_2 * dec(0.005)).round_dp(2);
+        if m > Decimal::from(5_000) { m } else { Decimal::ZERO }
     } else {
-        0.0
+        Decimal::ZERO
     };
 
-    let tax_payable = round2(calculated_tax.max(min_tax_40_2));
+    let tax_payable = calculated_tax.max(min_tax_40_2).round_dp(2);
     let total_tax_withheld =
-        round2(totals.tax_withheld.max(0.0) + profile.tax_withheld_40_2.max(0.0));
-    let net_tax_due_or_refund = round2(tax_payable - total_tax_withheld);
+        (dec_non_neg(totals.tax_withheld) + dec_non_neg(profile.tax_withheld_40_2)).round_dp(2);
+    let net_tax_due_or_refund = (tax_payable - total_tax_withheld).round_dp(2);
 
-    let retirement_used = round2(pvd_total + rmf_used + ssf_used + pension_used + nsf_used);
+    let retirement_used = (pvd_total + rmf_used + ssf_used + pension_used + nsf_used).round_dp(2);
     let quotas = TaxQuotaSummary {
-        rmf_max_quota,
-        rmf_used,
-        rmf_remaining: round2((rmf_max_quota - rmf_used).max(0.0)),
-        thai_esg_max_quota,
-        thai_esg_used,
-        thai_esg_remaining: round2((thai_esg_max_quota - thai_esg_used).max(0.0)),
-        retirement_bucket_cap: retirement_cap,
-        retirement_bucket_used: retirement_used,
-        retirement_bucket_remaining: round2((retirement_cap - retirement_used).max(0.0)),
+        rmf_max_quota: dec_to_f64(rmf_max_quota),
+        rmf_used: dec_to_f64(rmf_used),
+        rmf_remaining: dec_to_f64((rmf_max_quota - rmf_used).max(Decimal::ZERO)),
+        thai_esg_max_quota: dec_to_f64(thai_esg_max_quota),
+        thai_esg_used: dec_to_f64(thai_esg_used),
+        thai_esg_remaining: dec_to_f64((thai_esg_max_quota - thai_esg_used).max(Decimal::ZERO)),
+        retirement_bucket_cap: dec_to_f64(retirement_cap),
+        retirement_bucket_used: dec_to_f64(retirement_used),
+        retirement_bucket_remaining: dec_to_f64((retirement_cap - retirement_used).max(Decimal::ZERO)),
     };
 
     let result = TaxCalculationResult {
-        income_40_1_gross,
-        pvd_exempt_over_10k: round2(pvd_over_10k),
-        income_40_2: round2(profile.income_40_2.max(0.0)),
-        assessable_income_after_pvd: assessable_after_pvd,
-        standard_expense_deduction: standard_expense,
-        income_after_expense,
-        pvd_allowance_up_to_10k: round2(pvd_under_10k),
-        sso_used: round2(sso),
-        personal_and_other_allowances: personal_and_other,
-        portfolio_tax_fund_deduction: portfolio_fund_deduction,
-        total_allowances,
-        income_before_donation: round2(before_donation),
-        donation_edu_2x_used: edu_2x,
-        donation_general_used: gen_don,
-        donation_deduction,
-        net_taxable_income,
-        marginal_rate_percent: marginal_rate,
-        calculated_tax,
-        min_tax_40_2,
-        tax_payable,
-        total_tax_withheld,
-        net_tax_due_or_refund,
+        income_40_1_gross: dec_to_f64(income_40_1_gross),
+        pvd_exempt_over_10k: dec_to_f64(pvd_over_10k),
+        income_40_2: dec_to_f64(income_40_2),
+        assessable_income_after_pvd: dec_to_f64(assessable_after_pvd),
+        standard_expense_deduction: dec_to_f64(standard_expense),
+        income_after_expense: dec_to_f64(income_after_expense),
+        pvd_allowance_up_to_10k: dec_to_f64(pvd_under_10k),
+        sso_used: dec_to_f64(sso),
+        personal_and_other_allowances: dec_to_f64(personal_and_other),
+        portfolio_tax_fund_deduction: dec_to_f64(portfolio_fund_deduction),
+        total_allowances: dec_to_f64(total_allowances),
+        income_before_donation: dec_to_f64(before_donation),
+        donation_edu_2x_used: dec_to_f64(edu_2x),
+        donation_general_used: dec_to_f64(gen_don),
+        donation_deduction: dec_to_f64(donation_deduction),
+        net_taxable_income: dec_to_f64(net_taxable_income),
+        marginal_rate_percent: dec_to_f64(marginal_rate),
+        calculated_tax: dec_to_f64(calculated_tax),
+        min_tax_40_2: dec_to_f64(min_tax_40_2),
+        tax_payable: dec_to_f64(tax_payable),
+        total_tax_withheld: dec_to_f64(total_tax_withheld),
+        net_tax_due_or_refund: dec_to_f64(net_tax_due_or_refund),
         brackets,
     };
 
@@ -1067,6 +1103,99 @@ pub async fn upsert_payroll_record(
     ))
 }
 
+/// PUT /api/payroll/records/{id}
+pub async fn update_payroll_record(
+    auth: AuthUser,
+    Path(id): Path<String>,
+    State(state): State<Arc<AppState>>,
+    Json(payload): Json<UpsertPayrollRecordRequest>,
+) -> Result<impl IntoResponse, (StatusCode, String)> {
+    let trimmed_month = payload.pay_month.trim().to_string();
+    let tax_year = parse_tax_year_from_pay_month(&trimmed_month).ok_or_else(|| {
+        (
+            StatusCode::BAD_REQUEST,
+            "Invalid pay_month format (expected YYYY-MM)".to_string(),
+        )
+    })?;
+
+    // Check if another row for this user already occupies the target pay_month
+    let conflict: Option<(String,)> = sqlx::query_as(
+        "SELECT id FROM payroll_records WHERE user_id = ?1 AND pay_month = ?2 AND id != ?3 LIMIT 1",
+    )
+    .bind(&auth.user_id)
+    .bind(&trimmed_month)
+    .bind(&id)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    if conflict.is_some() {
+        return Err((
+            StatusCode::CONFLICT,
+            format!("Payroll record for {} already exists", trimmed_month),
+        ));
+    }
+
+    let line_items_json = payload
+        .line_items
+        .as_ref()
+        .and_then(|items| serde_json::to_string(items).ok());
+
+    let res = sqlx::query(
+        r#"
+        UPDATE payroll_records SET
+            tax_year = ?1,
+            pay_month = ?2,
+            employer_name = ?3,
+            gross_salary = ?4,
+            bonus = ?5,
+            other_income = ?6,
+            tax_withheld = ?7,
+            social_security = ?8,
+            pvd_employee = ?9,
+            pvd_employer = ?10,
+            other_deductions = ?11,
+            net_pay = ?12,
+            line_items_json = COALESCE(?13, line_items_json),
+            source_type = COALESCE(?14, source_type),
+            note = ?15,
+            updated_at = CURRENT_TIMESTAMP
+        WHERE id = ?16 AND user_id = ?17
+        "#,
+    )
+    .bind(tax_year)
+    .bind(&trimmed_month)
+    .bind(&payload.employer_name)
+    .bind(payload.gross_salary)
+    .bind(payload.bonus)
+    .bind(payload.other_income)
+    .bind(payload.tax_withheld)
+    .bind(payload.social_security)
+    .bind(payload.pvd_employee)
+    .bind(payload.pvd_employer)
+    .bind(payload.other_deductions)
+    .bind(payload.net_pay)
+    .bind(&line_items_json)
+    .bind(&payload.source_type)
+    .bind(&payload.note)
+    .bind(&id)
+    .bind(&auth.user_id)
+    .execute(&state.pool)
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    if res.rows_affected() == 0 {
+        return Err((
+            StatusCode::NOT_FOUND,
+            "Payroll record not found".to_string(),
+        ));
+    }
+
+    Ok(Json(
+        serde_json::json!({ "success": true, "id": id, "pay_month": trimmed_month }),
+    ))
+}
+
 /// DELETE /api/payroll/records/{id}
 pub async fn delete_payroll_record(
     auth: AuthUser,
@@ -1327,5 +1456,149 @@ mod tests {
         assert!((quotas.rmf_max_quota - 300_000.0).abs() < 0.01);
         assert!((quotas.thai_esg_max_quota - 300_000.0).abs() < 0.01);
         assert!((res.portfolio_tax_fund_deduction - 350_000.0).abs() < 0.01);
+    }
+
+    #[tokio::test]
+    async fn test_update_payroll_record_changes_month_without_duplicate_and_detects_conflict() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .expect("in-memory sqlite");
+
+        sqlx::query(
+            r#"
+            CREATE TABLE payroll_records (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                tax_year INTEGER NOT NULL,
+                pay_month TEXT NOT NULL,
+                employer_name TEXT,
+                gross_salary REAL NOT NULL DEFAULT 0,
+                bonus REAL NOT NULL DEFAULT 0,
+                other_income REAL NOT NULL DEFAULT 0,
+                tax_withheld REAL NOT NULL DEFAULT 0,
+                social_security REAL NOT NULL DEFAULT 0,
+                pvd_employee REAL NOT NULL DEFAULT 0,
+                pvd_employer REAL NOT NULL DEFAULT 0,
+                other_deductions REAL NOT NULL DEFAULT 0,
+                net_pay REAL NOT NULL DEFAULT 0,
+                line_items_json TEXT,
+                source_type TEXT NOT NULL DEFAULT 'PDF',
+                note TEXT,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE(user_id, pay_month)
+            );
+            "#,
+        )
+        .execute(&pool)
+        .await
+        .expect("create table");
+
+        sqlx::query("INSERT INTO payroll_records (id, user_id, tax_year, pay_month, gross_salary, source_type) VALUES ('rec-1', 'u1', 2026, '2026-03', 60000, 'PDF'), ('rec-2', 'u1', 2026, '2026-05', 60000, 'PDF')")
+            .execute(&pool)
+            .await
+            .expect("seed");
+
+        // Changing rec-1 from 2026-03 to 2026-04 should keep count = 2 and preserve source_type = 'PDF'
+        let state = Arc::new(AppState {
+            pool: pool.clone(),
+            api_key: String::new(),
+            gemini_api_key: String::new(),
+            email_sync_pids: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
+        });
+        let auth = AuthUser {
+            user_id: "u1".to_string(),
+        };
+        let payload = UpsertPayrollRecordRequest {
+            pay_month: "2026-04".to_string(),
+            employer_name: Some("Acme".to_string()),
+            gross_salary: 65000.0,
+            bonus: 0.0,
+            other_income: 0.0,
+            tax_withheld: 3000.0,
+            social_security: 875.0,
+            pvd_employee: 3000.0,
+            pvd_employer: 3000.0,
+            other_deductions: 0.0,
+            net_pay: 58125.0,
+            line_items: None,
+            source_type: Some("PDF".to_string()),
+            note: None,
+        };
+
+        let ok = update_payroll_record(
+            auth.clone(),
+            Path("rec-1".to_string()),
+            State(state.clone()),
+            Json(payload),
+        )
+        .await;
+        assert!(ok.is_ok());
+
+        let rows: Vec<(String, String, String)> = sqlx::query_as(
+            "SELECT id, pay_month, source_type FROM payroll_records ORDER BY pay_month",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0], ("rec-1".to_string(), "2026-04".to_string(), "PDF".to_string()));
+
+        // Moving rec-1 to 2026-05 (occupied by rec-2) must return 409 CONFLICT
+        let conflict_payload = UpsertPayrollRecordRequest {
+            pay_month: "2026-05".to_string(),
+            employer_name: None,
+            gross_salary: 65000.0,
+            bonus: 0.0,
+            other_income: 0.0,
+            tax_withheld: 0.0,
+            social_security: 0.0,
+            pvd_employee: 0.0,
+            pvd_employer: 0.0,
+            other_deductions: 0.0,
+            net_pay: 65000.0,
+            line_items: None,
+            source_type: Some("PDF".to_string()),
+            note: None,
+        };
+        let err = update_payroll_record(
+            auth,
+            Path("rec-1".to_string()),
+            State(state),
+            Json(conflict_payload),
+        )
+        .await
+        .err()
+        .expect("should conflict");
+        assert_eq!(err.0, StatusCode::CONFLICT);
+    }
+
+    #[test]
+    fn test_2025_thai_esgx_separate_cap_and_pvd_15pct_cap() {
+        let totals = PayrollYtdTotals {
+            gross_salary: 2_000_000.0,
+            total_income_40_1: 2_000_000.0,
+            pvd_employee: 400_000.0, // > 15% of 2M (300k) -> capped at 300k!
+            social_security: 9_000.0,
+            ..Default::default()
+        };
+        let mut profile = TaxProfile::default_for("u1", 2025);
+        profile.thai_esgx = 300_000.0;
+        let portfolio = PortfolioTaxPurchases {
+            rmf_amount: 0.0,
+            thai_esg_amount: 300_000.0,
+            ssf_amount: 0.0,
+        };
+
+        let (res, quotas) = calculate_thai_pit(&totals, &profile, &portfolio);
+        // PVD capped at 15% = 300,000 => 10,000 in allowances + 290,000 exempt over 10k
+        assert!((res.pvd_allowance_up_to_10k - 10_000.0).abs() < 0.01);
+        assert!((res.pvd_exempt_over_10k - 290_000.0).abs() < 0.01);
+        assert!((quotas.retirement_bucket_used - 300_000.0).abs() < 0.01);
+        // Thai ESG (300k) + Thai ESGX (300k) must NOT share a single 300k cap
+        assert!((res.portfolio_tax_fund_deduction - 300_000.0).abs() < 0.01);
+        assert!(res.personal_and_other_allowances >= 360_000.0); // 60k personal + 300k ESGX + 9k SSO
     }
 }

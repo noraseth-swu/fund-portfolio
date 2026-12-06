@@ -4,6 +4,8 @@ import { FundSearchCombobox } from './FundSearchCombobox';
 import { NavDatePicker } from './NavDatePicker';
 import { getNavByDate, type BrokerItem } from '../lib/api';
 import { useI18n } from '../lib/i18n';
+import { computeTotalAmount } from '../lib/transactionMath';
+import { todayLocalISO } from '../lib/date';
 
 export interface BatchItem {
   id: string;
@@ -41,7 +43,7 @@ export const BatchTransactionTable: React.FC<Props> = ({
     const newRow: BatchItem = {
       id: `row_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
       platform: lastRow?.platform || defaultPlatform || 'KBANK',
-      transDate: lastRow?.transDate || new Date().toISOString().split('T')[0],
+      transDate: lastRow?.transDate || todayLocalISO(),
       projId: '',
       fundAbbr: '',
       fundName: '',
@@ -165,7 +167,8 @@ export const BatchTransactionTable: React.FC<Props> = ({
               const u = parseFloat(row.units) || 0;
               const p = parseFloat(row.unitPrice) || 0;
               const f = parseFloat(row.fee) || 0;
-              const total = u > 0 && p > 0 ? (u * p + f).toFixed(2) : '-';
+              const total =
+                u > 0 && p > 0 ? computeTotalAmount(row.transType, u, p, f).toFixed(2) : '-';
 
               return (
                 <tr key={row.id} className="hover:bg-slate-800/40 transition group">

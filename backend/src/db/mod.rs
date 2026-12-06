@@ -542,6 +542,8 @@ async fn create_tables(pool: &DbPool) -> Result<(), Box<dyn std::error::Error + 
         "ALTER TABLE tax_profiles ADD COLUMN thai_esgx REAL NOT NULL DEFAULT 0",
         "ALTER TABLE tax_profiles ADD COLUMN home_construction REAL NOT NULL DEFAULT 0",
         "ALTER TABLE tax_profiles ADD COLUMN art_purchase REAL NOT NULL DEFAULT 0",
+        "ALTER TABLE processed_emails ADD COLUMN user_id TEXT NOT NULL DEFAULT 'default_user'",
+        "ALTER TABLE processed_attachments ADD COLUMN user_id TEXT NOT NULL DEFAULT 'default_user'",
     ] {
         let _ = sqlx::query(sql).execute(pool).await;
     }
