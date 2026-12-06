@@ -330,4 +330,75 @@ describe('PayrollTaxPage & Thai PIT Engine', () => {
     extractSpy.mockRestore();
     parseSpy.mockRestore();
   });
+
+  it('copies previous year allowances into Pnd90FormSection inputs and preserves them across forecast toggle', async () => {
+    const getSummaryMock = vi.mocked(api.getTaxSummary);
+    const baseSummary = await getSummaryMock(2026);
+    getSummaryMock.mockImplementation(async (year) => {
+      if (year === 2025) {
+        return {
+          ...baseSummary,
+          tax_year: 2025,
+          profile: {
+            ...baseSummary.profile,
+            tax_year: 2025,
+            parent_allowance: 60000,
+            life_insurance: 15460,
+            health_insurance: 25000,
+            home_loan_interest: 78499.28,
+            political_party_donation: 1500,
+            easy_e_receipt: 20857.66,
+          },
+        };
+      }
+      return {
+        ...baseSummary,
+        rules: {
+          tax_year: 2026,
+          easy_e_receipt_enabled: false,
+          easy_e_receipt_max: 0,
+          domestic_travel_enabled: false,
+          domestic_travel_max: 0,
+          thai_esgx_enabled: false,
+          home_construction_enabled: false,
+          home_construction_max: 0,
+          art_purchase_enabled: true,
+          art_purchase_max: 100000,
+          sso_max: 10500,
+          ssf_enabled: false,
+          ssf_max: 0,
+          thai_esg_max: 300000,
+        },
+      };
+    });
+
+    render(
+      <ToastProvider>
+        <I18nProvider>
+          <PayrollTaxPage isPrivacyMode={false} />
+        </I18nProvider>
+      </ToastProvider>
+    );
+
+    const copyBtn = await screen.findByRole('button', { name: /2025/ });
+    fireEvent.click(copyBtn);
+
+    const lifeInput = await screen.findByLabelText(/7\.1/) as HTMLInputElement;
+    await waitFor(() => {
+      expect(lifeInput.value).toBe('15,460');
+    });
+    const homeInput = screen.getByLabelText(/^11\. /) as HTMLInputElement;
+    expect(homeInput.value).toBe('78,499.28');
+    const politicalInput = screen.getByLabelText(/^15\. /) as HTMLInputElement;
+    expect(politicalInput.value).toBe('1,500');
+
+    // Toggling forecast should NOT wipe copied unsaved allowances
+    const callsBefore = getSummaryMock.mock.calls.length;
+    const forecastCheckbox = screen.getAllByLabelText(/ประมาณการครบ 12 เดือน|Project full 12 months/i)[0];
+    fireEvent.click(forecastCheckbox);
+    await waitFor(() => {
+      expect(getSummaryMock.mock.calls.length).toBeGreaterThan(callsBefore);
+    });
+    expect((screen.getByLabelText(/7\.1/) as HTMLInputElement).value).toBe('15,460');
+  });
 });

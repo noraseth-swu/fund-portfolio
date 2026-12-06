@@ -121,24 +121,30 @@ export const PayrollTaxPage: React.FC<Props> = ({ isPrivacyMode = false, onBack 
   const fmtMoney = useCallback(
     (val: number) => {
       if (isPrivacyMode) return '••••••';
-      return val.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      const safe = Number.isFinite(val) ? val : 0;
+      return safe.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
     },
     [isPrivacyMode]
   );
 
-  const loadAll = useCallback(async () => {
-    setLoading(true);
-    try {
-      const [recRes, sumRes] = await Promise.all([
-        getPayrollRecords(taxYear),
-        getTaxSummary(taxYear, {
-          project: forecastEnabled,
-          expectedBonus,
-        }),
-      ]);
-      setRecords(recRes.records || []);
-      setSummary(sumRes);
-      setProfileDraft(sumRes.profile);
+  const loadAll = useCallback(
+    async (forceProfile = false) => {
+      setLoading(true);
+      try {
+        const [recRes, sumRes] = await Promise.all([
+          getPayrollRecords(taxYear),
+          getTaxSummary(taxYear, {
+            project: forecastEnabled,
+            expectedBonus,
+          }),
+        ]);
+        setRecords(recRes.records || []);
+        setSummary(sumRes);
+        setProfileDraft((curr) =>
+          forceProfile || !curr || curr.tax_year !== sumRes.profile.tax_year
+            ? sumRes.profile
+            : curr
+        );
     } catch (err: any) {
       toast.error(err.message || 'Failed to load payroll & tax data');
     } finally {
@@ -327,7 +333,7 @@ export const PayrollTaxPage: React.FC<Props> = ({ isPrivacyMode = false, onBack 
       await updateTaxProfile(taxYear, payload);
       toast.success(t('payrollProfileSavedToast'));
       setShowAllowancesEditor(false);
-      await loadAll();
+      await loadAll(true);
     } catch (err: any) {
       toast.error(err.message || 'Failed to save tax profile');
     } finally {
@@ -347,12 +353,25 @@ export const PayrollTaxPage: React.FC<Props> = ({ isPrivacyMode = false, onBack 
         prev.child_allowance > 0 ||
         prev.parent_allowance > 0 ||
         prev.disabled_allowance > 0 ||
+        prev.parent_health_insurance > 0 ||
         prev.life_insurance > 0 ||
         prev.health_insurance > 0 ||
-        prev.home_loan_interest > 0 ||
         prev.pension_insurance > 0 ||
-        prev.parent_health_insurance > 0 ||
-        prev.income_40_2 > 0;
+        prev.home_loan_interest > 0 ||
+        prev.political_party_donation > 0 ||
+        prev.nsf_contribution > 0 ||
+        prev.pregnancy_childbirth > 0 ||
+        prev.social_enterprise > 0 ||
+        prev.donation_general > 0 ||
+        prev.donation_education_2x > 0 ||
+        prev.other_deduction > 0 ||
+        prev.easy_e_receipt > 0 ||
+        prev.domestic_travel_allowance > 0 ||
+        prev.thai_esgx > 0 ||
+        prev.home_construction > 0 ||
+        prev.art_purchase > 0 ||
+        prev.income_40_2 > 0 ||
+        prev.tax_withheld_40_2 > 0;
 
       if (!hasAnyPrevData) {
         toast.info(t('pnd90CopyPrevYearEmpty', { year: prevYear }));
@@ -360,34 +379,37 @@ export const PayrollTaxPage: React.FC<Props> = ({ isPrivacyMode = false, onBack 
       }
 
       const rules = summary?.rules;
-      setProfileDraft({
-        ...profileDraft,
-        income_40_2: prev.income_40_2,
-        tax_withheld_40_2: prev.tax_withheld_40_2,
-        personal_allowance: prev.personal_allowance,
-        spouse_allowance: prev.spouse_allowance,
-        child_allowance: prev.child_allowance,
-        parent_allowance: prev.parent_allowance,
-        disabled_allowance: prev.disabled_allowance,
-        parent_health_insurance: prev.parent_health_insurance,
-        life_insurance: prev.life_insurance,
-        health_insurance: prev.health_insurance,
-        pension_insurance: prev.pension_insurance,
-        home_loan_interest: prev.home_loan_interest,
-        political_party_donation: prev.political_party_donation,
-        nsf_contribution: prev.nsf_contribution,
-        pregnancy_childbirth: prev.pregnancy_childbirth,
-        social_enterprise: prev.social_enterprise,
-        donation_general: prev.donation_general,
-        donation_education_2x: prev.donation_education_2x,
-        other_deduction: prev.other_deduction,
-        // กรองมาตรการชั่วคราวตาม TaxYearRules ของปีปัจจุบัน
-        easy_e_receipt: rules && !rules.easy_e_receipt_enabled ? 0 : prev.easy_e_receipt,
-        domestic_travel_allowance:
-          rules && !rules.domestic_travel_enabled ? 0 : prev.domestic_travel_allowance,
-        thai_esgx: rules && !rules.thai_esgx_enabled ? 0 : prev.thai_esgx,
-        home_construction: rules && !rules.home_construction_enabled ? 0 : prev.home_construction,
-        art_purchase: rules && !rules.art_purchase_enabled ? 0 : prev.art_purchase,
+      setProfileDraft((curr) => {
+        if (!curr) return curr;
+        return {
+          ...curr,
+          income_40_2: prev.income_40_2,
+          tax_withheld_40_2: prev.tax_withheld_40_2,
+          personal_allowance: prev.personal_allowance,
+          spouse_allowance: prev.spouse_allowance,
+          child_allowance: prev.child_allowance,
+          parent_allowance: prev.parent_allowance,
+          disabled_allowance: prev.disabled_allowance,
+          parent_health_insurance: prev.parent_health_insurance,
+          life_insurance: prev.life_insurance,
+          health_insurance: prev.health_insurance,
+          pension_insurance: prev.pension_insurance,
+          home_loan_interest: prev.home_loan_interest,
+          political_party_donation: prev.political_party_donation,
+          nsf_contribution: prev.nsf_contribution,
+          pregnancy_childbirth: prev.pregnancy_childbirth,
+          social_enterprise: prev.social_enterprise,
+          donation_general: prev.donation_general,
+          donation_education_2x: prev.donation_education_2x,
+          other_deduction: prev.other_deduction,
+          // กรองมาตรการชั่วคราวตาม TaxYearRules ของปีปัจจุบัน
+          easy_e_receipt: rules && !rules.easy_e_receipt_enabled ? 0 : prev.easy_e_receipt,
+          domestic_travel_allowance:
+            rules && !rules.domestic_travel_enabled ? 0 : prev.domestic_travel_allowance,
+          thai_esgx: rules && !rules.thai_esgx_enabled ? 0 : prev.thai_esgx,
+          home_construction: rules && !rules.home_construction_enabled ? 0 : prev.home_construction,
+          art_purchase: rules && !rules.art_purchase_enabled ? 0 : prev.art_purchase,
+        };
       });
       toast.success(t('pnd90CopyPrevYearSuccess', { year: prevYear }));
     } catch (err: any) {
