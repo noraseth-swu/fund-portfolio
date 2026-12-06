@@ -23,6 +23,7 @@ export const Pnd90FormSection: React.FC<Pnd90FormSectionProps> = ({
 }) => {
   const { t } = useI18n();
   const calc = summary.with_portfolio;
+  const rules = summary.rules;
 
   const updateField = (field: keyof TaxProfile, val: number) => {
     onProfileChange({ ...profileDraft, [field]: val });
@@ -194,38 +195,50 @@ export const Pnd90FormSection: React.FC<Pnd90FormSectionProps> = ({
                 max={100000}
                 onChange={(v) => updateField('social_enterprise', v)}
               />
-              <InputLineRow
-                label={`17. ${t('payrollEasyEReceipt')}`}
-                value={profileDraft.easy_e_receipt}
-                onChange={(v) => updateField('easy_e_receipt', v)}
-              />
+              {(!rules || rules.easy_e_receipt_enabled) && (
+                <InputLineRow
+                  label={`17. ${t('payrollEasyEReceipt')}`}
+                  value={profileDraft.easy_e_receipt}
+                  max={rules?.easy_e_receipt_max}
+                  onChange={(v) => updateField('easy_e_receipt', v)}
+                />
+              )}
               <AutoLineRow
                 label={`18. ${t('payrollPortfolioBoughtThaiEsg')}`}
                 value={fmtMoney(summary.portfolio_purchases.thai_esg_amount)}
                 autoLabel={t('pnd90AutoBadge')}
               />
-              <InputLineRow
-                label={t('payrollThaiEsgx')}
-                value={profileDraft.thai_esgx}
-                onChange={(v) => updateField('thai_esgx', v)}
-              />
-              <InputLineRow
-                label={t('payrollHomeConstruction')}
-                value={profileDraft.home_construction}
-                max={100000}
-                onChange={(v) => updateField('home_construction', v)}
-              />
-              <InputLineRow
-                label={t('payrollArtPurchase')}
-                value={profileDraft.art_purchase}
-                max={100000}
-                onChange={(v) => updateField('art_purchase', v)}
-              />
-              <InputLineRow
-                label={`22. ${t('payrollDomesticTravel')}`}
-                value={profileDraft.domestic_travel_allowance}
-                onChange={(v) => updateField('domestic_travel_allowance', v)}
-              />
+              {(!rules || rules.thai_esgx_enabled) && (
+                <InputLineRow
+                  label={t('payrollThaiEsgx')}
+                  value={profileDraft.thai_esgx}
+                  onChange={(v) => updateField('thai_esgx', v)}
+                />
+              )}
+              {(!rules || rules.home_construction_enabled) && (
+                <InputLineRow
+                  label={t('payrollHomeConstruction')}
+                  value={profileDraft.home_construction}
+                  max={rules?.home_construction_max ?? 100000}
+                  onChange={(v) => updateField('home_construction', v)}
+                />
+              )}
+              {(!rules || rules.art_purchase_enabled) && (
+                <InputLineRow
+                  label={t('payrollArtPurchase')}
+                  value={profileDraft.art_purchase}
+                  max={rules?.art_purchase_max ?? 100000}
+                  onChange={(v) => updateField('art_purchase', v)}
+                />
+              )}
+              {(!rules || rules.domestic_travel_enabled) && (
+                <InputLineRow
+                  label={`22. ${t('payrollDomesticTravel')}`}
+                  value={profileDraft.domestic_travel_allowance}
+                  max={rules?.domestic_travel_max}
+                  onChange={(v) => updateField('domestic_travel_allowance', v)}
+                />
+              )}
               <InputLineRow
                 label={t('payrollOtherDeduction')}
                 value={profileDraft.other_deduction}

@@ -266,6 +266,80 @@ pub struct TaxQuotaSummary {
     pub retirement_bucket_remaining: f64,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct TaxYearRules {
+    pub tax_year: i32,
+    pub sso_max: f64,
+    pub ssf_enabled: bool,
+    pub ssf_max: f64,
+    pub thai_esg_max: f64,
+    pub thai_esgx_enabled: bool,
+    pub easy_e_receipt_enabled: bool,
+    pub easy_e_receipt_max: f64,
+    pub domestic_travel_enabled: bool,
+    pub domestic_travel_max: f64,
+    pub home_construction_enabled: bool,
+    pub home_construction_max: f64,
+    pub art_purchase_enabled: bool,
+    pub art_purchase_max: f64,
+}
+
+impl TaxYearRules {
+    /// กฎและเพดานลดหย่อนภาษีแยกตามปีภาษี (Immutable สำหรับปีที่ผ่านมาแล้ว)
+    pub fn for_year(tax_year: i32) -> Self {
+        match tax_year {
+            ..=2024 => Self {
+                tax_year,
+                sso_max: 9_000.0,
+                ssf_enabled: true,
+                ssf_max: 200_000.0,
+                thai_esg_max: 300_000.0,
+                thai_esgx_enabled: false,
+                easy_e_receipt_enabled: true,
+                easy_e_receipt_max: 50_000.0,
+                domestic_travel_enabled: false,
+                domestic_travel_max: 0.0,
+                home_construction_enabled: true,
+                home_construction_max: 100_000.0,
+                art_purchase_enabled: false,
+                art_purchase_max: 0.0,
+            },
+            2025 => Self {
+                tax_year,
+                sso_max: 9_000.0,
+                ssf_enabled: false,
+                ssf_max: 0.0,
+                thai_esg_max: 300_000.0,
+                thai_esgx_enabled: true,
+                easy_e_receipt_enabled: true,
+                easy_e_receipt_max: 50_000.0,
+                domestic_travel_enabled: true,
+                domestic_travel_max: 20_000.0,
+                home_construction_enabled: true,
+                home_construction_max: 100_000.0,
+                art_purchase_enabled: true,
+                art_purchase_max: 100_000.0,
+            },
+            _ => Self {
+                tax_year,
+                sso_max: 10_500.0,
+                ssf_enabled: false,
+                ssf_max: 0.0,
+                thai_esg_max: 300_000.0,
+                thai_esgx_enabled: false,
+                easy_e_receipt_enabled: false,
+                easy_e_receipt_max: 0.0,
+                domestic_travel_enabled: false,
+                domestic_travel_max: 0.0,
+                home_construction_enabled: false,
+                home_construction_max: 0.0,
+                art_purchase_enabled: true,
+                art_purchase_max: 100_000.0,
+            },
+        }
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub struct TaxSummaryResponse {
     pub tax_year: i32,
@@ -273,6 +347,7 @@ pub struct TaxSummaryResponse {
     pub is_projected: bool,
     pub projected_months_added: usize,
     pub expected_bonus: f64,
+    pub rules: TaxYearRules,
     pub payroll_totals: PayrollYtdTotals,
     pub profile: TaxProfile,
     pub portfolio_purchases: PortfolioTaxPurchases,
@@ -387,18 +462,29 @@ pub fn calculate_thai_pit(
     let health_capped = profile.health_insurance.max(0.0).min(25_000.0);
     let life_plus_health = (profile.life_insurance.max(0.0) + health_capped).min(100_000.0);
 
-    // ประกันสังคม (สูงสุด 9,000 สำหรับปี 2568 หรือตามจริงสูงสุด 10,500 สำหรับปี 2569+)
-    let sso_cap = if profile.tax_year <= 2025 {
-        9_000.0
-    } else {
-        10_500.0
-    };
-    let sso = totals.social_security.max(0.0).min(sso_cap);
+    let rules = TaxYearRules::for_year(profile.tax_year);
+
+    // ประกันสังคม (อ้างอิงเพดานจาก TaxYearRules)
+    let sso = totals.social_security.max(0.0).min(rules.sso_max);
 
     let home_interest = profile.home_loan_interest.max(0.0).min(100_000.0);
     let political_party = profile.political_party_donation.max(0.0).min(10_000.0);
-    let easy_e_receipt = profile.easy_e_receipt.max(0.0);
-    let domestic_travel = profile.domestic_travel_allowance.max(0.0);
+    let easy_e_receipt = if rules.easy_e_receipt_enabled {
+        profile
+            .easy_e_receipt
+            .max(0.0)
+            .min(rules.easy_e_receipt_max)
+    } else {
+        0.0
+    };
+    let domestic_travel = if rules.domestic_travel_enabled {
+        profile
+            .domestic_travel_allowance
+            .max(0.0)
+            .min(rules.domestic_travel_max)
+    } else {
+        0.0
+    };
 
     // กองทุนรวมเพื่อการเลี้ยงชีพ (RMF) + SSF + บำนาญ + PVD <= 500,000 บาท
     let thirty_pct_income = round2(total_assessable_base * 0.30);
@@ -408,8 +494,8 @@ pub fn calculate_thai_pit(
     let rmf_max_quota = round2(thirty_pct_income.min(remaining_after_pvd));
     let rmf_used = round2(portfolio.rmf_amount.max(0.0).min(rmf_max_quota));
 
-    let ssf_cap = if profile.tax_year <= 2024 {
-        round2(thirty_pct_income.min(200_000.0))
+    let ssf_cap = if rules.ssf_enabled {
+        round2(thirty_pct_income.min(rules.ssf_max))
     } else {
         0.0
     };
@@ -436,15 +522,30 @@ pub fn calculate_thai_pit(
     );
 
     // ThaiESG / ThaiESGX แยกวงเงินต่างหาก: สูงสุด 30% ของเงินได้พึงประเมิน และไม่เกิน 300,000 บาท
-    let thai_esg_max_quota = round2(thirty_pct_income.min(300_000.0));
-    let thai_esg_used = round2(
-        (portfolio.thai_esg_amount.max(0.0) + profile.thai_esgx.max(0.0)).min(thai_esg_max_quota),
-    );
+    let thai_esg_max_quota = round2(thirty_pct_income.min(rules.thai_esg_max));
+    let thai_esgx_input = if rules.thai_esgx_enabled {
+        profile.thai_esgx.max(0.0)
+    } else {
+        0.0
+    };
+    let thai_esg_used =
+        round2((portfolio.thai_esg_amount.max(0.0) + thai_esgx_input).min(thai_esg_max_quota));
 
     let pregnancy = profile.pregnancy_childbirth.max(0.0).min(60_000.0);
     let social_ent = profile.social_enterprise.max(0.0).min(100_000.0);
-    let home_build = profile.home_construction.max(0.0).min(100_000.0);
-    let art_buy = profile.art_purchase.max(0.0).min(100_000.0);
+    let home_build = if rules.home_construction_enabled {
+        profile
+            .home_construction
+            .max(0.0)
+            .min(rules.home_construction_max)
+    } else {
+        0.0
+    };
+    let art_buy = if rules.art_purchase_enabled {
+        profile.art_purchase.max(0.0).min(rules.art_purchase_max)
+    } else {
+        0.0
+    };
 
     let personal_and_other = round2(
         personal
@@ -1152,6 +1253,7 @@ pub async fn get_tax_summary(
         is_projected,
         projected_months_added,
         expected_bonus: round2(extra_bonus),
+        rules: TaxYearRules::for_year(year),
         payroll_totals: totals,
         profile,
         portfolio_purchases,

@@ -1121,12 +1121,30 @@ export interface PayrollYtdTotals {
   net_pay: number;
 }
 
+export interface TaxYearRules {
+  tax_year: number;
+  sso_max: number;
+  ssf_enabled: boolean;
+  ssf_max: number;
+  thai_esg_max: number;
+  thai_esgx_enabled: boolean;
+  easy_e_receipt_enabled: boolean;
+  easy_e_receipt_max: number;
+  domestic_travel_enabled: boolean;
+  domestic_travel_max: number;
+  home_construction_enabled: boolean;
+  home_construction_max: number;
+  art_purchase_enabled: boolean;
+  art_purchase_max: number;
+}
+
 export interface TaxSummaryResponse {
   tax_year: number;
   months_recorded: number;
   is_projected: boolean;
   projected_months_added?: number;
   expected_bonus?: number;
+  rules?: TaxYearRules;
   payroll_totals: PayrollYtdTotals;
   profile: TaxProfile;
   portfolio_purchases: { rmf_amount: number; thai_esg_amount: number; ssf_amount: number };
