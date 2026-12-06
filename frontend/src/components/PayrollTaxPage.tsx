@@ -748,11 +748,11 @@ export const PayrollTaxPage: React.FC<Props> = ({ isPrivacyMode = false, onBack 
                     >
                       <td className="p-2.5 font-mono font-bold text-slate-900 dark:text-white">{r.pay_month}</td>
                       <td className="p-2.5 text-slate-600 dark:text-slate-300">{r.employer_name || '—'}</td>
-                      <td className="p-2.5 text-right font-mono">{fmtMoney(r.gross_salary)}</td>
-                      <td className="p-2.5 text-right font-mono">{fmtMoney(r.bonus)}</td>
-                      <td className="p-2.5 text-right font-mono">{fmtMoney(r.other_income)}</td>
+                      <td className="p-2.5 text-right font-mono text-slate-800 dark:text-slate-200">{fmtMoney(r.gross_salary)}</td>
+                      <td className="p-2.5 text-right font-mono text-slate-800 dark:text-slate-200">{fmtMoney(r.bonus)}</td>
+                      <td className="p-2.5 text-right font-mono text-slate-800 dark:text-slate-200">{fmtMoney(r.other_income)}</td>
                       <td className="p-2.5 text-right font-mono text-indigo-600 dark:text-indigo-400">{fmtMoney(r.pvd_employee)}</td>
-                      <td className="p-2.5 text-right font-mono">{fmtMoney(r.social_security)}</td>
+                      <td className="p-2.5 text-right font-mono text-slate-800 dark:text-slate-200">{fmtMoney(r.social_security)}</td>
                       <td className="p-2.5 text-right font-mono text-amber-600 dark:text-amber-400">{fmtMoney(r.tax_withheld)}</td>
                       <td className="p-2.5 text-right font-mono font-bold text-emerald-600 dark:text-emerald-400">{fmtMoney(r.net_pay)}</td>
                       <td className="p-2.5 text-center">
