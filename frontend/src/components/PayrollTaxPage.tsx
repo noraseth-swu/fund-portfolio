@@ -583,12 +583,10 @@ export const PayrollTaxPage: React.FC<Props> = ({ isPrivacyMode = false, onBack 
                     <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
                       {t('payrollForecastExpectedBonus')}
                     </span>
-                    <input
-                      type="number"
-                      min={0}
-                      step={5000}
+                    <CommaNumberInput
                       value={expectedBonus}
-                      onChange={(e) => setExpectedBonus(Math.max(0, Number(e.target.value) || 0))}
+                      min={0}
+                      onChange={setExpectedBonus}
                       className="w-40 px-2.5 py-1 rounded-lg border border-indigo-200 dark:border-indigo-700 bg-white dark:bg-slate-900 font-mono text-xs text-right"
                     />
                   </label>
@@ -624,17 +622,16 @@ export const PayrollTaxPage: React.FC<Props> = ({ isPrivacyMode = false, onBack 
                       <span className="text-[11px] text-slate-600 dark:text-slate-400 block mb-0.5 truncate">
                         {label}
                       </span>
-                      <input
-                        type="number"
-                        step="any"
+                      <CommaNumberInput
                         value={Number(profileDraft[field] ?? 0)}
-                        onChange={(e) =>
+                        min={0}
+                        onChange={(val) =>
                           setProfileDraft({
                             ...profileDraft,
-                            [field]: Number(e.target.value) || 0,
+                            [field]: val,
                           })
                         }
-                        className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-xs"
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-xs text-right"
                       />
                     </label>
                   ))}
@@ -729,14 +726,13 @@ export const PayrollTaxPage: React.FC<Props> = ({ isPrivacyMode = false, onBack 
                   <span className="font-semibold text-slate-700 dark:text-slate-300 block mb-1">
                     {t('payrollWhatIfRmf')}
                   </span>
-                  <input
-                    type="number"
+                  <CommaNumberInput
+                    value={extraRmf}
                     min={0}
                     max={summary.quotas.rmf_remaining}
-                    step={1000}
-                    value={extraRmf}
-                    onChange={(e) => setExtraRmf(Math.max(0, Number(e.target.value) || 0))}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-xs"
+                    onChange={setExtraRmf}
+                    ariaLabel={t('payrollWhatIfRmf')}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-xs text-right"
                   />
                 </label>
 
@@ -744,14 +740,13 @@ export const PayrollTaxPage: React.FC<Props> = ({ isPrivacyMode = false, onBack 
                   <span className="font-semibold text-slate-700 dark:text-slate-300 block mb-1">
                     {t('payrollWhatIfThaiEsg')}
                   </span>
-                  <input
-                    type="number"
+                  <CommaNumberInput
+                    value={extraThaiEsg}
                     min={0}
                     max={summary.quotas.thai_esg_remaining}
-                    step={1000}
-                    value={extraThaiEsg}
-                    onChange={(e) => setExtraThaiEsg(Math.max(0, Number(e.target.value) || 0))}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-xs"
+                    onChange={setExtraThaiEsg}
+                    ariaLabel={t('payrollWhatIfThaiEsg')}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-xs text-right"
                   />
                 </label>
               </div>
@@ -840,15 +835,56 @@ const DraftEditorFields: React.FC<{
       ).map(([field, label]) => (
         <label key={field} className="block">
           <span className="text-[11px] text-slate-500 block mb-0.5">{label}</span>
-          <input
-            type="number"
-            step="any"
+          <CommaNumberInput
             value={Number(draft[field] ?? 0)}
-            onChange={(e) => onChange({ ...draft, [field]: Number(e.target.value) || 0 })}
-            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono"
+            min={0}
+            onChange={(val) => onChange({ ...draft, [field]: val })}
+            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-right"
           />
         </label>
       ))}
     </div>
+  );
+};
+
+const CommaNumberInput: React.FC<{
+  value: number;
+  onChange: (val: number) => void;
+  min?: number;
+  max?: number;
+  className?: string;
+  ariaLabel?: string;
+}> = ({ value, onChange, min, max, className, ariaLabel }) => {
+  const [editingText, setEditingText] = useState<string | null>(null);
+
+  const formatted = Number.isFinite(value)
+    ? value.toLocaleString('en-US', { maximumFractionDigits: 2 })
+    : '0';
+
+  return (
+    <input
+      type="text"
+      inputMode="decimal"
+      aria-label={ariaLabel}
+      value={editingText !== null ? editingText : formatted}
+      onFocus={() => setEditingText(value === 0 ? '' : String(value))}
+      onBlur={() => setEditingText(null)}
+      onChange={(e) => {
+        const raw = e.target.value.replace(/,/g, '');
+        if (raw === '' || raw === '.') {
+          setEditingText(e.target.value);
+          onChange(0);
+          return;
+        }
+        if (!/^\d*\.?\d*$/.test(raw)) return;
+        setEditingText(e.target.value);
+        let num = Number(raw);
+        if (!Number.isFinite(num)) num = 0;
+        if (typeof min === 'number') num = Math.max(min, num);
+        if (typeof max === 'number') num = Math.min(max, num);
+        onChange(num);
+      }}
+      className={className}
+    />
   );
 };
